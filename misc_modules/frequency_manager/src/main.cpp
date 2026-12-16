@@ -6,6 +6,7 @@
 #include <core.h>
 #include <thread>
 #include <radio_interface.h>
+#include "frequency_manager_interface.h"
 #include <signal_path/signal_path.h>
 #include <vector>
 #include <gui/tuner.h>
@@ -79,12 +80,14 @@ public:
         inputHandler.handler = fftInput;
 
         gui::menu.registerEntry(name, menuHandler, this, NULL);
+        core::modComManager.registerInterface("frequency_manager", name, moduleInterfaceHandler, this);
         gui::waterfall.onFFTRedraw.bindHandler(&fftRedrawHandler);
         gui::waterfall.onInputProcess.bindHandler(&inputHandler);
     }
 
     ~FrequencyManagerModule() {
         gui::menu.removeEntry(name);
+        core::modComManager.unregisterInterface(name);
         gui::waterfall.onFFTRedraw.unbindHandler(&fftRedrawHandler);
         gui::waterfall.onInputProcess.unbindHandler(&inputHandler);
     }
@@ -269,6 +272,44 @@ private:
             ImGui::EndPopup();
         }
         return open;
+    }
+
+    static void moduleInterfaceHandler(int code, void* in, void* out, void* ctx) {
+        FrequencyManagerModule* _this = (FrequencyManagerModule*)ctx;
+        if (code == FREQMAN_IFACE_CMD_ADD_BOOKMARK && in) {
+            _this->addBookmark(*(FreqManBookmark*)in);
+        }
+    }
+
+    void addBookmark(const FreqManBookmark& b) {
+        if (!b.list || !b.name || !b.list[0] || !b.name[0]) { return; }
+        std::string list = b.list;
+        config.acquire();
+        if (!config.conf["lists"].contains(list)) {
+            config.conf["lists"][list]["showOnWaterfall"] = true;
+            config.conf["lists"][list]["bookmarks"] = json::object();
+        }
+        json& bms = config.conf["lists"][list]["bookmarks"];
+        for (auto& [n, bm] : bms.items()) {
+            if (fabs((double)bm["frequency"] - b.frequency) < 1.0) {
+                config.release();
+                return;
+            }
+        }
+        std::string name = b.name;
+        for (int i = 2; bms.contains(name); i++) { name = std::string(b.name) + " " + std::to_string(i); }
+        bms[name]["frequency"] = b.frequency;
+        bms[name]["bandwidth"] = b.bandwidth;
+        bms[name]["mode"] = b.mode;
+        config.release(true);
+
+        refreshLists();
+        // show the list it went into, so the user sees the new entry
+        loadByName(list);
+        config.acquire();
+        config.conf["selectedList"] = selectedListName;
+        config.release(true);
+        refreshWaterfallBookmarks();
     }
 
     void refreshLists() {
