@@ -194,20 +194,27 @@ private:
             const float gap = ImGui::GetStyle().ItemSpacing.x;
             ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX() - bw - gap);
             if (ImGui::SliderFloat("##scanner_level", &_this->level, -150.0, 0.0, "%.1f dB")) {
+                _this->userSquelch = false;  // the scanner level is the squelch again
                 _this->saveConfig();
             }
             ImGui::SameLine(0, gap);
-            const bool canMeasure = _this->squelchTaken;
+            const bool canMeasure = _this->squelchTaken || _this->userSquelch;
             if (!canMeasure) { ImGui::BeginDisabled(); }
             if (ImGui::Button((std::string(nbtn) + "##scanner_noise_" + _this->name).c_str(), ImVec2(bw, 0))) {
                 // just above the noise on the tuned channel, so that noise is muted
                 _this->level = std::clamp<float>(_this->measured + NOISE_MARGIN, -150.0f, 0.0f);
                 _this->noiseFloor = _this->measured;
+                _this->userSquelch = false;
                 _this->saveConfig();
             }
             if (!canMeasure) { ImGui::EndDisabled(); }
         }
-        if (_this->squelchTaken) {
+        if (_this->userSquelch) {
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextDisabled("Squelch: your setting in the radio menu. Move the level or start a scan to let the scanner drive it again.");
+            ImGui::PopTextWrapPos();
+        }
+        else if (_this->squelchTaken) {
             // what the level is compared with, so it can be set by ear and by eye
             const bool open = _this->measured >= _this->level;
             ImGui::TextColored(open ? ImVec4(0, 1, 0, 1) : ImVec4(0.6f, 0.6f, 0.6f, 1),
@@ -661,6 +668,7 @@ private:
         showBand();
         autoLevelPending = true;
         if (bandId > 0 && bandId <= BAND_COUNT) { setRadioMode(BANDS[bandId - 1]); }
+        userSquelch = false;
         squelchTakeOver();
         listMode = false;
         current = startFreq;
@@ -717,8 +725,11 @@ private:
         int mode = RADIO_SQUELCH_POWER;
         core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_SQUELCH_MODE, &mode, NULL);
         squelchTaken = true;
-        gateOpen = true;  // force the first gate() call through
-        gate(false);
+        gateDemod = -1;
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_MODE, NULL, &gateDemod);
+        gateOpen = false;
+        float shut = SQUELCH_SHUT;
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_SQUELCH_LEVEL, &shut, NULL);
     }
 
     void squelchRestore() {
@@ -732,7 +743,31 @@ private:
 
     void gate(bool open) {
         std::string vfo;
-        if (!squelchTaken || open == gateOpen || !radioVfo(vfo)) { return; }
+        if (!squelchTaken || !radioVfo(vfo)) { return; }
+        // the user set the radio's squelch by hand: that setting wins, the scanner
+        // keeps its hands off until its level is moved or a scan starts
+        int curMode = RADIO_SQUELCH_POWER;
+        float curLevel = gateOpen ? SQUELCH_OPEN : SQUELCH_SHUT;
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_SQUELCH_MODE, NULL, &curMode);
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_SQUELCH_LEVEL, NULL, &curLevel);
+        // a new demodulator loads its own squelch setting: not the user, take it again
+        int demod = -1;
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_MODE, NULL, &demod);
+        if (demod != gateDemod) {
+            gateDemod = demod;
+            int m = RADIO_SQUELCH_POWER;
+            float lvl = open ? SQUELCH_OPEN : SQUELCH_SHUT;
+            core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_SQUELCH_MODE, &m, NULL);
+            core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_SQUELCH_LEVEL, &lvl, NULL);
+            gateOpen = open;
+            return;
+        }
+        if (curMode != RADIO_SQUELCH_POWER || curLevel != (gateOpen ? SQUELCH_OPEN : SQUELCH_SHUT)) {
+            squelchTaken = false;
+            userSquelch = true;
+            return;
+        }
+        if (open == gateOpen) { return; }
         gateOpen = open;
         float lvl = open ? SQUELCH_OPEN : SQUELCH_SHUT;
         core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_SQUELCH_LEVEL, &lvl, NULL);
@@ -955,7 +990,7 @@ private:
             std::lock_guard<std::mutex> lck(scanMtx);
             if (running || !monitorRun) { continue; }
             std::string vfo;
-            if (!gui::mainWindow.isPlaying() || !radioVfo(vfo)) { continue; }
+            if (!gui::mainWindow.isPlaying() || !radioVfo(vfo) || userSquelch) { continue; }
             squelchTakeOver();
             int dataWidth = 0;
             float* data = gui::waterfall.acquireLatestFFT(dataWidth);
@@ -1103,6 +1138,8 @@ private:
     float measured = -150.0f;       // level on the current channel (menu readout)
     float noiseFloor = -150.0f;     // from the auto level at start
     bool squelchTaken = false;      // radio squelch driven by the scanner
+    bool userSquelch = false;       // the user changed the radio squelch: hands off
+    int gateDemod = -1;             // demodulator the squelch was last set for
     bool gateOpen = false;
     int savedSqMode = RADIO_SQUELCH_OFF;
     float savedSqLevel = SQUELCH_OPEN;  // set the level from the noise at the next FFT
