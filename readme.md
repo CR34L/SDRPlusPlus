@@ -91,6 +91,15 @@
 - Pick a source, press **Load / Refresh**, or turn on **Auto refresh** with an interval. The
   image opens in its own window. All sources are public and need no login.
 
+### NOAA APT decoder (module "APT Decoder")
+- Decodes the classic **NOAA 137 MHz APT** weather image live during a pass. Put the
+  "APT Decoder" VFO on the satellite (use the Satellite Predictor to catch a pass),
+  open **Show image**, and the picture builds up line by line.
+- It FM-demodulates the signal, recovers the 2400 Hz subcarrier, syncs on the line
+  pulses and assembles the two-channel image (visible | telemetry | infrared) with
+  adaptive contrast. **Save PNG** writes the picture out.
+- The decoder core was validated offline against a real NOAA pass recording.
+
 ### Satellite pass predictor (module "Satellite Predictor")
 - Tells you **when the weather satellites are overhead** so you can catch an APT/LRPT pass.
   Loads TLEs from Celestrak (needs `curl`) and propagates them with an in-tree SGP4
@@ -215,6 +224,15 @@ open SDR++.app
   Himawari Full Disk (Asien/Pazifik) und ein Ganzerd-Echtfarbbild von NASA Worldview.
 - Quelle wählen, **Load / Refresh** drücken oder **Auto refresh** mit Intervall einschalten. Das
   Bild öffnet sich in einem eigenen Fenster. Alle Quellen sind öffentlich und ohne Login.
+
+### NOAA-APT-Decoder (Modul „APT Decoder“)
+- Dekodiert das klassische **NOAA-137-MHz-APT**-Wetterbild live während eines Überflugs.
+  Den VFO „APT Decoder“ auf den Satelliten setzen (mit dem Satellite Predictor den Überflug
+  erwischen), **Show image** öffnen — das Bild baut sich Zeile für Zeile auf.
+- FM-demoduliert das Signal, gewinnt den 2400-Hz-Unterträger zurück, synchronisiert auf die
+  Zeilenpulse und setzt das Zweikanalbild zusammen (sichtbar | Telemetrie | infrarot) mit
+  adaptivem Kontrast. **Save PNG** speichert das Bild.
+- Der Dekodier-Kern wurde offline gegen eine echte NOAA-Aufnahme verifiziert.
 
 ### Satelliten-Vorhersage (Modul „Satellite Predictor“)
 - Zeigt, **wann die Wettersatelliten über dir sind**, damit du einen APT/LRPT-Überflug

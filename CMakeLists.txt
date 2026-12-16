@@ -53,6 +53,7 @@ option(OPT_BUILD_KG_SSTV_DECODER "Build the KG SSTV (KG-STV) decoder module (no 
 option(OPT_BUILD_M17_DECODER "Build the M17 decoder module (Dependencies: codec2)" OFF)
 option(OPT_BUILD_TETRA_DEMODULATOR "Build the TETRA demodulator/decoder module (needs the ETSI codec, see build-mac.sh)" OFF)
 option(OPT_BUILD_METEOR_DEMODULATOR "Build the meteor demodulator module (no dependencies required)" ON)
+option(OPT_BUILD_APT_DECODER "Build the NOAA APT weather-image decoder (no dependencies required)" ON)
 option(OPT_BUILD_PAGER_DECODER "Build the pager decoder module (no dependencies required)" ON)
 option(OPT_BUILD_RADIO "Main audio modulation decoder (AM, FM, SSB, etc...)" ON)
 option(OPT_BUILD_RYFI_DECODER "RyFi data link decoder" OFF)
@@ -295,6 +296,10 @@ endif (OPT_BUILD_TETRA_DEMODULATOR)
 if (OPT_BUILD_METEOR_DEMODULATOR)
 add_subdirectory("decoder_modules/meteor_demodulator")
 endif (OPT_BUILD_METEOR_DEMODULATOR)
+
+if (OPT_BUILD_APT_DECODER)
+add_subdirectory("decoder_modules/apt_decoder")
+endif (OPT_BUILD_APT_DECODER)
 
 if (OPT_BUILD_PAGER_DECODER)
 add_subdirectory("decoder_modules/pager_decoder")
