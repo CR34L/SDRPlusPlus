@@ -395,6 +395,24 @@ private:
             }
         }
         if (!gui::mainWindow.isPlaying()) { ImGui::TextDisabled("Start the source to record."); }
+        {
+            auto decs = burst.decoders();
+            if (!decs.empty() && ImGui::CollapsingHeader(("Own decoders (" + std::to_string(decs.size()) + ")###sigana_cap_decs").c_str())) {
+                std::string del;
+                for (auto& [k, v] : decs) {
+                    if (ImGui::SmallButton(("x##sigana_dec_del_" + k).c_str())) { del = k; }
+                    ImGui::SameLine();
+                    ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.45f, 1), "%s", k.c_str());
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s", v.c_str());
+                }
+                if (!del.empty()) {
+                    decs.erase(del);
+                    burst.setDecoders(decs);
+                    saveConfig();
+                }
+            }
+        }
 
         // list
         burst_capture::Capture sel;
@@ -498,7 +516,50 @@ private:
                 else { ImGui::TextDisabled("Modulation: no digital pattern found"); }
                 if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", sel.dig.details.c_str()); }
             }
+            if (!sel.pulses.empty()) {
+                ImGui::TextColored(sel.irregular ? ImVec4(1, 0.6f, 0.3f, 1) : ImVec4(0.8f, 0.8f, 0.8f, 1), "Pulses: %s", sel.pulses.c_str());
+                if (sel.irregular && ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("The on/off times follow no pattern: interference (power supplies, LED drivers, motors) or broken pieces of packets. There is nothing to decode.\n"
+                                      "Die Ein/Aus-Zeiten folgen keinem Muster: Störung (Netzteile, LED-Treiber, Motoren) oder Bruchstücke von Paketen. Da gibt es nichts zu dekodieren.");
+                }
+            }
             if (!sel.guess.empty()) { ImGui::Text("rtl_433: %s", sel.guess.c_str()); }
+            if (!sel.flex.empty() && !sel.irregular) {
+                ImGui::Spacing();
+                ImGui::TextUnformatted("Build a decoder from this signal:");
+                ImGui::SetNextItemWidth(160);
+                ImGui::InputTextWithHint("##sigana_dec_name", "name, e.g. Garage", decName, sizeof(decName));
+                ImGui::SameLine();
+                std::string nm;
+                for (char ch : std::string(decName)) { if (isalnum((unsigned char)ch) || ch == '_' || ch == '-') { nm += ch; } }
+                if (nm.empty()) { ImGui::BeginDisabled(); }
+                if (ImGui::Button("Create decoder##sigana_dec_make")) {
+                    // rtl_433's suggestion with our name; it runs on every capture from now on
+                    std::string spec = sel.flex;
+                    size_t np = spec.find("n=");
+                    if (np != std::string::npos) {
+                        size_t ne = spec.find(',', np);
+                        spec = spec.substr(0, np) + "n=" + nm + (ne == std::string::npos ? "" : spec.substr(ne));
+                    }
+                    auto decs = burst.decoders();
+                    decs[nm] = spec;
+                    burst.setDecoders(decs);
+                    saveConfig();
+                    decName[0] = 0;
+                    const int id = sel.id;
+                    std::thread([this, id]() { burst.redecode(id); }).detach();
+                }
+                if (nm.empty()) { ImGui::EndDisabled(); }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    ImGui::SetTooltip("rtl_433 measured the pulse lengths and suggests a decoder (%s). Saved under your name, it decodes this signal into bits from now on, in every capture.\n"
+                                      "rtl_433 hat die Pulslängen vermessen und schlägt einen Decoder vor. Unter deinem Namen gespeichert, dekodiert er dieses Signal ab jetzt in jedem Mitschnitt zu Bits.", sel.flex.c_str());
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Decode again##sigana_dec_again")) {
+                    const int id = sel.id;
+                    std::thread([this, id]() { burst.redecode(id); }).detach();
+                }
+            }
             if (!sel.bits.empty()) {
                 ImGui::TextUnformatted("Bits:");
                 ImGui::SameLine();
@@ -724,6 +785,11 @@ private:
             if (c.contains("captureMerge")) { burst.settings.mergeHz = (float)c["captureMerge"]; }
             if (c.contains("captureWindow")) { showCaptures = c["captureWindow"]; }
             if (c.contains("captureRtl433")) { burst.settings.useRtl433 = (bool)c["captureRtl433"]; }
+            if (c.contains("captureDecoders") && c["captureDecoders"].is_object()) {
+                std::map<std::string, std::string> d;
+                for (auto& [k, v] : c["captureDecoders"].items()) { if (v.is_string()) { d[k] = v.get<std::string>(); } }
+                burst.setDecoders(d);
+            }
             if (c.contains("captureIgnore")) {
                 for (auto& f : c["captureIgnore"]) { ignoreList.push_back(f); }
             }
@@ -747,6 +813,9 @@ private:
         config.conf[name]["captureWindow"] = showCaptures;
         config.conf[name]["captureRtl433"] = (bool)burst.settings.useRtl433;
         config.conf[name]["captureIgnore"] = ignoreList;
+        json jd = json::object();
+        for (auto& [k, v] : burst.decoders()) { jd[k] = v; }
+        config.conf[name]["captureDecoders"] = jd;
         config.release(true);
     }
 
@@ -784,6 +853,7 @@ private:
     std::atomic<double> iqFs{ 0 };
     bool showCaptures = false;
     int selCapture = 0;
+    char decName[32] = "";
     std::vector<double> ignoreList;
     EventHandler<ImGui::WaterFall::FFTRedrawArgs> wfHandler;
 

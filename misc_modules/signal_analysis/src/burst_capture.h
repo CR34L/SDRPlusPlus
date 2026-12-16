@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <functional>
 #include <fftw3.h>
+#include <filesystem>
+#include <map>
 #include <json.hpp>
 #include "digital_analyzer.h"
 
@@ -45,6 +47,10 @@ namespace burst_capture {
         std::string guess;         // rtl_433's guess of the modulation
         std::string pdv;           // link to the pulse viewer at triq.org
         std::string kind;          // plain description when nothing else fits
+        std::string flex;          // rtl_433's suggestion for a flex decoder (-X ...)
+        std::string pulses;        // on/off pulse statistics
+        bool pulsed = false;       // switched on and off (OOK)
+        bool irregular = false;    // pulses without a pattern: interference or fragments
         float inbandSnr = 0;       // dB, signal band against the rest of the capture
         std::vector<float> envPlot;   // amplitude over time
         std::vector<float> freqPlot;  // instantaneous frequency (kHz) over time
@@ -70,6 +76,12 @@ namespace burst_capture {
 
         void start() {
             if (running) { return; }
+            // continue the numbering of files already there (else they get overwritten)
+            std::error_code ec;
+            for (auto& e : std::filesystem::directory_iterator(dir, ec)) {
+                const std::string n = e.path().filename().string();
+                if (n.rfind("cap", 0) == 0 && n.size() > 8) { nextId = std::max(nextId, atoi(n.c_str() + 3) + 1); }
+            }
             running = true;
             detThread = std::thread(&Engine::detectLoop, this);
             procThread = std::thread(&Engine::processLoop, this);
@@ -140,6 +152,45 @@ namespace burst_capture {
                 }
             }
         }
+        // own flex decoders for rtl_433: name -> spec ("n=name,m=OOK_PWM,s=..,l=..,r=..")
+        std::map<std::string, std::string> decoders() {
+            std::lock_guard<std::mutex> lck(decMtx);
+            return decs;
+        }
+        void setDecoders(const std::map<std::string, std::string>& d) {
+            std::lock_guard<std::mutex> lck(decMtx);
+            decs = d;
+        }
+
+        // run rtl_433 again on a capture (e.g. after adding a decoder)
+        void redecode(int id) {
+            Capture c;
+            {
+                std::lock_guard<std::mutex> lck(listMtx);
+                auto it = std::find_if(captures.begin(), captures.end(), [&](const Capture& x) { return x.id == id; });
+                if (it == captures.end()) { return; }
+                c = *it;
+            }
+            c.decoded.clear();
+            c.bits.clear();
+            c.analysis.clear();
+            c.guess.clear();
+            c.flex.clear();
+            c.pdv.clear();
+            c.summary.clear();
+            runRtl433(c);
+            std::lock_guard<std::mutex> lck(listMtx);
+            auto it = std::find_if(captures.begin(), captures.end(), [&](const Capture& x) { return x.id == id; });
+            if (it == captures.end()) { return; }
+            it->decoded = c.decoded;
+            it->bits = c.bits;
+            it->analysis = c.analysis;
+            it->guess = c.guess;
+            it->flex = c.flex;
+            it->pdv = c.pdv;
+            if (!c.summary.empty()) { it->summary = c.summary; }
+        }
+
         // frequencies never captured (Hz, +- tolerance)
         void setIgnore(const std::vector<double>& f) {
             std::lock_guard<std::mutex> lck(ignMtx);
@@ -189,6 +240,9 @@ namespace burst_capture {
         std::mutex listMtx;
         std::deque<Capture> captures;  // newest first
         int nextId = 1;
+
+        std::mutex decMtx;
+        std::map<std::string, std::string> decs;
 
         std::mutex ignMtx;
         std::vector<double> ignore;
@@ -513,6 +567,86 @@ namespace burst_capture {
         }
 
     public:
+        // on/off pattern of env[a..b): OOK, and whether its pulses follow a pattern (a
+        // few distinct lengths, like every coded transmission) or are random
+        // (interference, fragments). Hysteresis of +-2 dB around thr; flickers shorter
+        // than 3 smoothing lengths don't count.
+        static void pulseStats(const std::vector<float>& env, size_t a, size_t b, float thr, float lo, float hi, double fs, int sm, Capture& c) {
+            if (b <= a) { return; }
+            const float depth = 20 * log10f(std::max(hi, 1e-9f) / std::max(lo, 1e-9f));
+            const float up = thr * 1.26f, down = thr / 1.26f;
+            std::vector<std::pair<bool, double>> runs;  // state, length in samples
+            bool st = env[a] > thr;
+            size_t start = a;
+            for (size_t i = a + 1; i < b; i++) {
+                const bool v = st ? env[i] > down : env[i] > up;
+                if (v != st) {
+                    runs.push_back({ st, (double)(i - start) });
+                    st = v;
+                    start = i;
+                }
+            }
+            runs.push_back({ st, (double)(b - start) });
+            // merge flickers into their neighbours
+            const double minLen = 1.5 * sm;
+            std::vector<std::pair<bool, double>> m;
+            for (auto& r : runs) {
+                if (!m.empty() && (r.second < minLen || m.back().first == r.first)) { m.back().second += r.second; }
+                else { m.push_back(r); }
+            }
+            std::vector<double> on, off;
+            for (size_t i = 1; i + 1 < m.size(); i++) { (m[i].first ? on : off).push_back(m[i].second / fs * 1e6); }
+            if (on.size() < 4 || depth <= 8) { return; }
+            c.pulsed = true;
+            // cluster lengths: a new group starts more than 35 % above the group's first
+            auto groups = [](std::vector<double> v) {
+                std::sort(v.begin(), v.end());
+                std::vector<std::pair<double, int>> g;
+                for (double x : v) {
+                    if (!g.empty() && x <= g.back().first * 1.35) { g.back().second++; }
+                    else { g.push_back({ x, 1 }); }
+                }
+                int n = 0, covered = 0;
+                for (auto& e : g) {
+                    if (e.second * 10 >= (int)v.size()) {
+                        n++;
+                        covered += e.second;
+                    }
+                }
+                return std::make_pair(n, (double)covered / std::max<size_t>(1, v.size()));
+            };
+            auto gOn = groups(on), gOff = groups(off);
+            c.irregular = gOn.first > 4 || gOn.second < 0.75 || (off.size() >= 4 && gOff.second < 0.6);
+            const double mn = *std::min_element(on.begin(), on.end()), mx = *std::max_element(on.begin(), on.end());
+            char t[200];
+            snprintf(t, sizeof(t), "%d pulses, %.0f-%.0f us, %d pulse lengths (%.0f %% of pulses), depth %.0f dB%s", (int)on.size(), mn, mx, gOn.first,
+                     gOn.second * 100, depth, c.irregular ? " - no pattern" : "");
+            c.pulses = t;
+        }
+
+        // smoothed envelope and its levels, as process() uses them
+        static void envelope(const std::vector<cf>& x, double fs, std::vector<float>& env, int& sm, float& lo, float& hi, float& thr, size_t& a, size_t& b) {
+            const size_t n = x.size();
+            sm = std::max(1, (int)(fs * 0.00005));  // 50 us: short OOK pulses stay visible
+            env.resize(n);
+            double acc = 0;
+            for (size_t i = 0; i < n; i++) {
+                acc += std::norm(x[i]);
+                if (i >= (size_t)sm) { acc -= std::norm(x[i - sm]); }
+                env[i] = (float)sqrt(std::max(0.0, acc / std::min<size_t>(i + 1, sm)));
+            }
+            std::vector<float> se = env;
+            std::sort(se.begin(), se.end());
+            lo = se.empty() ? 0 : se[se.size() / 10];
+            hi = se.empty() ? 0 : se[se.size() - 1 - se.size() / 100];
+            thr = sqrtf(std::max(lo, 1e-9f) * std::max(hi, 1e-9f));
+            a = 0;
+            b = n;
+            for (size_t i = 0; i < n; i++) { if (env[i] > thr) { a = i; break; } }
+            for (size_t i = n; i > a; i--) { if (env[i - 1] > thr) { b = i; break; } }
+        }
+
+    public:
         // low-pass to the signal width and decimate to about 3x it (at least 8 kHz)
         static std::vector<cf> narrow(const std::vector<cf>& in, double fsIn, double width, double& fsOut) {
             const double target = std::max(3.0 * width, 8000.0);
@@ -583,24 +717,14 @@ namespace burst_capture {
 
             // active part: smoothed envelope above the middle between noise and peak (in dB)
             const size_t n = x.size();
-            const int sm = std::max(1, (int)(c.fs * 0.0002));
-            std::vector<float> env(n);
-            {
-                double a = 0;
-                for (size_t i = 0; i < n; i++) {
-                    a += std::norm(x[i]);
-                    if (i >= (size_t)sm) { a -= std::norm(x[i - sm]); }
-                    env[i] = (float)sqrt(std::max(0.0, a / std::min<size_t>(i + 1, sm)));
-                }
-            }
-            std::vector<float> se = env;
-            std::sort(se.begin(), se.end());
-            const float lo = se.empty() ? 0 : se[se.size() / 10], hi = se.empty() ? 0 : se[se.size() - 1 - se.size() / 100];
-            const float thr = sqrtf(std::max(lo, 1e-9f) * std::max(hi, 1e-9f));  // geometric middle
-            size_t a = 0, b = n;
-            for (size_t i = 0; i < n; i++) { if (env[i] > thr) { a = i; break; } }
-            for (size_t i = n; i > a; i--) { if (env[i - 1] > thr) { b = i; break; } }
+            std::vector<float> env;
+            int sm;
+            float lo, hi, thr;
+            size_t a, b;
+            envelope(x, c.fs, env, sm, lo, hi, thr, a, b);
             c.duration = (double)(b - a) / c.fs;
+
+            pulseStats(env, a, b, thr, lo, hi, c.fs, sm, c);
 
             // plots over the whole capture
             const int P = 600;
@@ -632,7 +756,16 @@ namespace burst_capture {
                 if (c.width * 3 < c.fs / 2) { act = narrow(act, c.fs, c.width, fsN); }
                 c.inbandSnr = inbandSnr(act, fsN, c.width);
                 if (c.inbandSnr >= 10 && act.size() >= 1024) { c.dig = digital_analyzer::analyze(act, fsN, c.width, c.freq); }
-                if (!c.dig.digital && c.width < 3000 && c.inbandSnr >= 10) { c.kind = "Carrier / CW blip"; }
+                if (c.pulsed) {
+                    // switched on and off: OOK, whatever the phase features said
+                    c.dig.valid = true;
+                    c.dig.digital = !c.irregular;
+                    c.dig.modulation = c.irregular ? "" : "OOK/ASK";
+                    c.dig.symbolRate = 0;
+                    c.dig.systems = c.irregular ? "" : (fabs(c.freq - 1090e6) < 2e6 ? "ADS-B / Mode S" : "Remote control / sensor (OOK)");
+                    if (c.irregular) { c.kind = "Random pulses: interference or fragments, no data"; }
+                }
+                else if (!c.dig.digital && c.width < 3000 && c.inbandSnr >= 10) { c.kind = "Carrier / CW blip"; }
                 else if (c.inbandSnr < 10) { c.kind = "Too weak to classify"; }
             }
 
@@ -640,6 +773,15 @@ namespace burst_capture {
             char fn[512];
             snprintf(fn, sizeof(fn), "%s/cap%05d_%.4fM_%.3fk.cf32", dir.c_str(), c.id, c.freq / 1e6, c.fs / 1000.0);
             c.file = fn;
+            // full scale for rtl_433, whose level detector has a fixed threshold
+            {
+                float pk = 0;
+                for (auto& v : x) { pk = std::max(pk, std::abs(v)); }
+                if (pk > 0) {
+                    const float g = 0.7f / pk;
+                    for (auto& v : x) { v *= g; }
+                }
+            }
             if (FILE* f = fopen(fn, "wb")) {
                 fwrite(x.data(), sizeof(cf), n, f);
                 fclose(f);
@@ -667,7 +809,9 @@ namespace burst_capture {
         }
 
         void runRtl433(Capture& c) {
-            const std::string cmd = "\"" + rtl433 + "\" -r \"" + c.file + "\" -A -F log -F json -M level 2>&1";
+            std::string cmd = "\"" + rtl433 + "\" -r \"" + c.file + "\" -A -F log -F json -M level";
+            for (auto& [name, spec] : decoders()) { cmd += " -X '" + spec + "'"; }
+            cmd += " 2>&1";
             FILE* p = popen(cmd.c_str(), "r");
             if (!p) { return; }
             std::string out;
@@ -703,6 +847,11 @@ namespace burst_capture {
                 size_t k = l.find("codes [");
                 if (k != std::string::npos) { c.bits += l.substr(k + 6) + "\n"; }
                 if (l.rfind("view at ", 0) == 0 && c.pdv.empty()) { c.pdv = l.substr(8); }
+                size_t fx = l.find("-X '");
+                if (fx != std::string::npos && c.flex.empty()) {
+                    size_t e2 = l.find('\'', fx + 4);
+                    if (e2 != std::string::npos) { c.flex = l.substr(fx + 4, e2 - fx - 4); }
+                }
             }
             c.analysis = analysis;
             size_t g = analysis.find("Guessing modulation: ");

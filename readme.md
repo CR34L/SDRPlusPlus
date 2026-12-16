@@ -58,6 +58,11 @@
   ignore, show file. Triangles in the spectrum mark recent captures. Trigger (dB above the
   noise of each frequency) and merge distance are adjustable; carriers that stay on are
   recorded once and then fade into the noise estimate.
+  On/off signals get a pulse check: coded transmissions use a few pulse lengths, interference
+  and broken packets don't ("Random pulses ... no data"). **Own decoders**: for a signal
+  rtl_433 doesn't know, it measures the pulses and suggests a flex decoder; give it a name and
+  "Create decoder" - from then on every capture of that sender is decoded into bits under that
+  name (list and delete under "Own decoders").
 
 ### TETRA decoder (module "TETRA Demodulator")
 - Built in from [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator) by
@@ -150,6 +155,11 @@ open SDR++.app
   markieren die letzten Mitschnitte. Trigger (dB über dem Rauschen der jeweiligen Frequenz) und
   Zusammenfass-Abstand sind einstellbar; Dauerträger werden einmal aufgenommen und verschwinden
   dann im Rauschschätzer.
+  Ein/Aus-Signale bekommen eine Pulsprüfung: kodierte Sendungen nutzen wenige Pulslängen,
+  Störungen und kaputte Pakete nicht („Random pulses … no data“). **Eigene Decoder**: für ein
+  Signal, das rtl_433 nicht kennt, vermisst es die Pulse und schlägt einen Flex-Decoder vor;
+  Namen vergeben, „Create decoder“ – ab dann wird jeder Mitschnitt dieses Senders unter dem
+  Namen zu Bits dekodiert (Liste und Löschen unter „Own decoders“).
 
 ### TETRA-Decoder (Modul „TETRA Demodulator“)
 - Eingebaut aus [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator)
