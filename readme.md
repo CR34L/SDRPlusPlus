@@ -82,6 +82,15 @@
 - The ETSI TETRA speech codec is not part of this repository; `build-mac.sh` downloads it from
   etsi.org, checks it and applies the patches.
 
+### Satellite imagery viewer (module "Satellite Imagery")
+- A small viewer for ready-made **public weather-satellite images** — whole-earth views and
+  cloud cover. It does not receive anything; it downloads the latest public picture over the
+  internet (needs `curl`, present on macOS/Linux and Windows 10+) and shows it.
+- Sources: GOES-East / GOES-West full disk (GeoColor and clean IR), GOES-East CONUS (USA),
+  Himawari full disk (Asia/Pacific), and a whole-earth true-colour image from NASA Worldview.
+- Pick a source, press **Load / Refresh**, or turn on **Auto refresh** with an interval. The
+  image opens in its own window. All sources are public and need no login.
+
 ### RTL-SDR and general
 - New RTL-SDR devices start at full gain (0 dB was silence); RTL AGC, Bias-T and Offset Tuning
   off, IQ correction on.
@@ -186,6 +195,15 @@ open SDR++.app
   verboten (§ 5 TDDDG), auch wenn er unverschlüsselt ist.
 - Der ETSI-TETRA-Sprachcodec ist nicht Teil dieses Repositorys; `build-mac.sh` lädt ihn von
   etsi.org, prüft ihn und wendet die Patches an.
+
+### Satellitenbild-Betrachter (Modul „Satellite Imagery“)
+- Ein kleiner Betrachter für fertige **öffentliche Wettersatellitenbilder** — Ganzerd-Ansichten
+  und Wolkenbedeckung. Es empfängt nichts selbst, sondern lädt das aktuellste öffentliche Bild
+  aus dem Internet (braucht `curl`, unter macOS/Linux und Windows 10+ vorhanden) und zeigt es an.
+- Quellen: GOES-East / GOES-West Full Disk (GeoColor und Clean IR), GOES-East CONUS (USA),
+  Himawari Full Disk (Asien/Pazifik) und ein Ganzerd-Echtfarbbild von NASA Worldview.
+- Quelle wählen, **Load / Refresh** drücken oder **Auto refresh** mit Intervall einschalten. Das
+  Bild öffnet sich in einem eigenen Fenster. Alle Quellen sind öffentlich und ohne Login.
 
 ### RTL-SDR und Allgemeines
 - Neue RTL-SDR-Geräte starten mit voller Verstärkung (0 dB war Stille); RTL AGC, Bias-T und

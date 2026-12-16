@@ -228,6 +228,7 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["moduleInstances"]["Scanner"] = "scanner";  // band scanner (this fork)
     defConfig["moduleInstances"]["Signal Analysis"] = "signal_analysis";  // modulation guess (this fork)
     defConfig["moduleInstances"]["TETRA Demodulator"] = "tetra_demodulator";  // TETRA decoder (this fork)
+    defConfig["moduleInstances"]["Satellite Imagery"] = "sat_imagery";  // public weather imagery viewer (this fork)
 
 
     // Themes
@@ -329,6 +330,18 @@ int sdrpp_main(int argc, char* argv[]) {
         if (!core::configManager.conf.contains(item.key())) {
             flog::info("Missing key in config {0}, repairing", item.key());
             core::configManager.conf[item.key()] = defConfig[item.key()];
+        }
+    }
+
+    // CR34L: also add any default module instance that is missing, so modules this
+    // fork adds (Scanner, Signal Analysis, TETRA, Satellite Imagery, ...) show up for
+    // users who already have a config, instead of only on a fresh install.
+    if (defConfig.contains("moduleInstances") && core::configManager.conf.contains("moduleInstances")) {
+        for (auto const& item : defConfig["moduleInstances"].items()) {
+            if (!core::configManager.conf["moduleInstances"].contains(item.key())) {
+                flog::info("Missing module instance {0}, adding", item.key());
+                core::configManager.conf["moduleInstances"][item.key()] = item.value();
+            }
         }
     }
 
