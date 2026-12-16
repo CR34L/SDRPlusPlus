@@ -8,6 +8,7 @@
 #include <dsp/audio/volume.h>
 #include <dsp/convert/stereo_to_mono.h>
 #include <thread>
+#include <cstdlib>
 #include <ctime>
 #include <gui/gui.h>
 #include <filesystem>
@@ -42,9 +43,19 @@ enum TimeZone {
     TIME_ZONE_UTC
 };
 
+// Default recordings folder. On macOS it goes to the user's Music folder
+// (~/Music/sdr++/recordings) instead of the SDR++ config folder.
+static std::string defaultRecordingsDir() {
+#ifdef __APPLE__
+    const char* home = getenv("HOME");
+    if (home) { return std::string(home) + "/Music/sdr++/recordings"; }
+#endif
+    return (std::string)core::args["root"] + "/recordings";
+}
+
 class RecorderModule : public ModuleManager::Instance {
 public:
-    RecorderModule(std::string name) : folderSelect("%ROOT%/recordings") {
+    RecorderModule(std::string name) : folderSelect(defaultRecordingsDir()) {
         this->name = name;
         root = (std::string)core::args["root"];
         strcpy(nameTemplate, "$t_$f_$h-$m-$s_$d-$M-$y");
@@ -629,9 +640,11 @@ private:
 MOD_EXPORT void _INIT_() {
     // Create default recording directory
     std::string root = (std::string)core::args["root"];
-    if (!std::filesystem::exists(root + "/recordings")) {
+    std::string recDir = defaultRecordingsDir();
+    if (!std::filesystem::exists(recDir)) {
         flog::warn("Recordings directory does not exist, creating it");
-        if (!std::filesystem::create_directory(root + "/recordings")) {
+        std::error_code ec;
+        if (!std::filesystem::create_directories(recDir, ec)) {
             flog::error("Could not create recordings directory");
         }
     }
