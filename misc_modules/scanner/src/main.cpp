@@ -66,6 +66,8 @@ static const Band BANDS[] = {
 static const int BAND_COUNT = sizeof(BANDS) / sizeof(BANDS[0]);
 static const int MAX_ACTIVITY = 100;
 enum { RESUME_TIME = 0, RESUME_SILENCE = 1 };
+static inline float BTN_H() { return ImGui::GetFrameHeight() * 1.8f; }  // big, easy to hit
+static const int STOP_BACK_MS = 5000;  // Stop this soon after a signal: go back to it
 static const float AUTO_LEVEL_MARGIN = 10.0f;  // dB above the noise floor
 
 class ScannerModule : public ModuleManager::Instance {
@@ -185,32 +187,41 @@ private:
             _this->saveConfig();
         }
 
-        ImGui::BeginTable(("scanner_bottom_btn_table" + _this->name).c_str(), 2);
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        if (ImGui::Button(("<<##scanner_back_" + _this->name).c_str(), ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-            std::lock_guard<std::mutex> lck(_this->scanMtx);
-            _this->reverseLock = true;
-            _this->setReceiving(false);
-            _this->scanUp = false;
+        // transport row: << | play/stop | >>, drawn as big symbols like a player
+        {
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const float h = ImGui::GetFrameHeight() * 2.2f;
+            const float side = (menuWidth - 2 * gap) * 0.28f;
+            const float mid = menuWidth - 2 * gap - 2 * side;
+            if (_this->symbolButton("##scanner_back", SYM_BACK, ImVec2(side, h))) {
+                std::lock_guard<std::mutex> lck(_this->scanMtx);
+                _this->reverseLock = true;
+                _this->setReceiving(false);
+                _this->scanUp = false;
+            }
+            ImGui::SameLine(0, gap);
+            if (!_this->running) {
+                if (_this->symbolButton("##scanner_start", SYM_PLAY, ImVec2(mid, h))) { _this->start(); }
+            }
+            else {
+                // Stop stays on what is heard; heard just before (the scan moved on
+                // while the user reached for the button): back to that frequency
+                if (_this->symbolButton("##scanner_start", SYM_STOP, ImVec2(mid, h))) { _this->stopAndStay(); }
+            }
+            ImGui::SameLine(0, gap);
+            if (_this->symbolButton("##scanner_forw", SYM_FORW, ImVec2(side, h))) {
+                std::lock_guard<std::mutex> lck(_this->scanMtx);
+                _this->reverseLock = true;
+                _this->setReceiving(false);
+                _this->scanUp = true;
+            }
         }
-        ImGui::TableSetColumnIndex(1);
-        if (ImGui::Button((">>##scanner_forw_" + _this->name).c_str(), ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
-            std::lock_guard<std::mutex> lck(_this->scanMtx);
-            _this->reverseLock = true;
-            _this->setReceiving(false);
-            _this->scanUp = true;
-        }
-        ImGui::EndTable();
 
         if (!_this->running) {
-            if (ImGui::Button("Start##scanner_start", ImVec2(menuWidth, 0))) {
-                _this->start();
-            }
-            SmGui::Hint("Start scans the band shown now and sets the level from its noise.\nStart scannt das gerade angezeigte Band und setzt den Pegel nach dessen Rauschen.");
+            SmGui::Hint("Play scans the band shown now and sets the level from its noise.\nPlay scannt das gerade angezeigte Band und setzt den Pegel nach dessen Rauschen.");
             // second pass: only the frequencies found so far (the temporary list)
             if (_this->activity.empty()) { ImGui::BeginDisabled(); }
-            if (ImGui::Button("Scan list##scanner_list_start", ImVec2(menuWidth, 0))) {
+            if (ImGui::Button("Scan list##scanner_list_start", ImVec2(menuWidth, BTN_H()))) {
                 _this->startList();
             }
             if (_this->activity.empty()) { ImGui::EndDisabled(); }
@@ -222,13 +233,11 @@ private:
             }
         }
         else {
-            if (ImGui::Button("Stop##scanner_start", ImVec2(menuWidth, 0))) {
-                _this->stop();
-            }
+            SmGui::Hint("Stop stays on the frequency heard last.\nStop bleibt auf der zuletzt gehörten Frequenz.");
             if (_this->receiving) {
                 ImGui::TextColored(ImVec4(0, 1, 0, 1), "Status: Receiving %.4f MHz", _this->current / 1e6);
                 // a carrier or interferer: skip it now and from now on
-                if (ImGui::Button(("Block this frequency##scanner_block_" + _this->name).c_str(), ImVec2(menuWidth, 0))) {
+                if (ImGui::Button(("Block this frequency##scanner_block_" + _this->name).c_str(), ImVec2(menuWidth, BTN_H()))) {
                     std::lock_guard<std::mutex> lck(_this->scanMtx);
                     _this->blacklist.push_back(_this->current);
                     _this->setReceiving(false);
@@ -294,7 +303,7 @@ private:
                 if (!gui::waterfall.selectedVFO.empty()) { tuner::normalTuning(gui::waterfall.selectedVFO, tuneTo); }
             }
         }
-        if (ImGui::Button(("Clear list##scanner_act_clr_" + name).c_str(), ImVec2(menuWidth, 0))) {
+        if (ImGui::Button(("Clear list##scanner_act_clr_" + name).c_str(), ImVec2(menuWidth, BTN_H()))) {
             if (listMode) { stopLocked(); }
             activity.clear();
         }
@@ -319,6 +328,36 @@ private:
             blacklist.erase(blacklist.begin() + remove);
             saveConfig();
         }
+    }
+
+    enum Symbol { SYM_BACK, SYM_PLAY, SYM_STOP, SYM_FORW };
+
+    // a button with a drawn symbol instead of text (the menu font has no media glyphs)
+    bool symbolButton(const char* id, Symbol sym, ImVec2 size) {
+        bool hit = ImGui::Button((std::string(id) + "_" + name).c_str(), size);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        ImVec2 c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+        float r = (b.y - a.y) * 0.28f;
+        ImU32 col = ImGui::GetColorU32(ImGuiCol_Text);
+        switch (sym) {
+        case SYM_PLAY:
+            dl->AddTriangleFilled(ImVec2(c.x - r * 0.8f, c.y - r), ImVec2(c.x - r * 0.8f, c.y + r), ImVec2(c.x + r, c.y), IM_COL32(80, 220, 100, 255));
+            break;
+        case SYM_STOP:
+            dl->AddRectFilled(ImVec2(c.x - r * 0.85f, c.y - r * 0.85f), ImVec2(c.x + r * 0.85f, c.y + r * 0.85f), IM_COL32(235, 70, 70, 255), 2.0f);
+            break;
+        case SYM_BACK:
+        case SYM_FORW: {
+            float d = (sym == SYM_FORW) ? 1.0f : -1.0f;
+            for (int k = 0; k < 2; k++) {
+                float x0 = c.x + d * (k == 0 ? -r : 0.0f);
+                dl->AddTriangleFilled(ImVec2(x0, c.y - r * 0.8f), ImVec2(x0, c.y + r * 0.8f), ImVec2(x0 + d * r, c.y), col);
+            }
+            break;
+        }
+        }
+        return hit;
     }
 
     // band chosen: take its range and raster, and set the radio to its mode
@@ -417,6 +456,16 @@ private:
         workerThread = std::thread(&ScannerModule::worker, this);
     }
 
+    void stopAndStay() {
+        double back = 0;
+        if (!receiving && lastHeardFreq != 0 &&
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - lastHeardTime).count() < STOP_BACK_MS) {
+            back = lastHeardFreq;
+        }
+        stop();
+        if (back != 0 && !gui::waterfall.selectedVFO.empty()) { tuner::normalTuning(gui::waterfall.selectedVFO, back); }
+    }
+
     void stop() {
         running = false;  // the worker may have ended on its own already: join anyway
         if (workerThread.joinable()) {
@@ -486,7 +535,9 @@ private:
             // go on in scan direction: searching backwards first would find the
             // signal just left (a carrier) again at once
             reverseLock = true;
-            leftFreq = current;  // and skip it for the rest of this pass
+            leftFreq = current;
+            lastHeardFreq = current;
+            lastHeardTime = std::chrono::high_resolution_clock::now();  // and skip it for the rest of this pass
         }
     }
 
@@ -770,7 +821,9 @@ private:
     int tuningTime = 250;
     int resumeSec = 10;
     int resumeMode = RESUME_TIME;
-    double leftFreq = 0;            // signal just left: skipped until the pass wraps
+    double leftFreq = 0;
+    double lastHeardFreq = 0;       // for Stop: the signal heard last
+    std::chrono::time_point<std::chrono::high_resolution_clock> lastHeardTime;            // signal just left: skipped until the pass wraps
     float level = -50.0;
     bool recordEnabled = false;
     bool recording = false;
