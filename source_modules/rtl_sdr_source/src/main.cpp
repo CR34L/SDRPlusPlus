@@ -193,6 +193,9 @@ public:
             return;
         }
 
+        // Offset Tuning only exists on E4000 tuners: hide it (and keep it off) on all others
+        isE4000 = rtlsdr_get_tuner_type(openDev) == RTLSDR_TUNER_E4000;
+
         gainList.clear();
         int gains[256];
         int n = rtlsdr_get_tuner_gains(openDev, gains);
@@ -325,7 +328,7 @@ private:
             rtlsdr_set_tuner_gain_mode(_this->openDev, 1);
             rtlsdr_set_tuner_gain(_this->openDev, _this->gainList[_this->gainId]);
         }
-        rtlsdr_set_offset_tuning(_this->openDev, _this->offsetTuning);
+        rtlsdr_set_offset_tuning(_this->openDev, _this->isE4000 && _this->offsetTuning);
 
         _this->asyncCount = (int)roundf(_this->sampleRate / (200 * 512)) * 512;
 
@@ -489,17 +492,19 @@ private:
         }
         SmGui::Hint("Powers an external preamp (LNA) with 4.5 V over the antenna cable. Without a preamp it can damage antennas or equipment.\nVersorgt einen externen Vorverstärker mit 4,5 V über das Antennenkabel. Ohne Vorverstärker kann das Antennen oder Geräte beschädigen.");
 
-        if (SmGui::Checkbox(CONCAT("Offset Tuning##_rtlsdr_rtl_ofs_", _this->name), &_this->offsetTuning)) {
-            if (_this->running) {
-                rtlsdr_set_offset_tuning(_this->openDev, _this->offsetTuning);
+        if (_this->isE4000) {
+            if (SmGui::Checkbox(CONCAT("Offset Tuning##_rtlsdr_rtl_ofs_", _this->name), &_this->offsetTuning)) {
+                if (_this->running) {
+                    rtlsdr_set_offset_tuning(_this->openDev, _this->offsetTuning);
+                }
+                if (_this->selectedDevName != "") {
+                    config.acquire();
+                    config.conf["devices"][_this->selectedDevName]["offsetTuning"] = _this->offsetTuning;
+                    config.release(true);
+                }
             }
-            if (_this->selectedDevName != "") {
-                config.acquire();
-                config.conf["devices"][_this->selectedDevName]["offsetTuning"] = _this->offsetTuning;
-                config.release(true);
-            }
+            SmGui::Hint("Only for old E4000 tuners. No effect on the usual R820T/R828D sticks.\nNur für alte E4000-Tuner. Auf den üblichen R820T/R828D-Sticks wirkt es nicht.");
         }
-        SmGui::Hint("Only for old E4000 tuners. No effect on the usual R820T/R828D sticks.\nNur für alte E4000-Tuner. Auf den üblichen R820T/R828D-Sticks wirkt es nicht.");
 
         if (SmGui::Checkbox(CONCAT("RTL AGC##_rtlsdr_rtl_agc_", _this->name), &_this->rtlAgc)) {
             if (_this->running) {
@@ -581,6 +586,7 @@ private:
     bool rtlAgc = false;
     bool tunerAgc = false;
     bool offsetTuning = false;
+    bool isE4000 = false;  // tuner of the selected device; Offset Tuning is shown only for it
 
     int directSamplingMode = 0;
 

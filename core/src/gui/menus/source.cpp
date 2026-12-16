@@ -112,6 +112,9 @@ namespace sourcemenu {
 
         // Select the source module
         sigpath::sourceManager.selectSource(name);
+
+        // Invert IQ is hidden for the RTL-SDR, so it must not act there either
+        sigpath::iqFrontEnd.setInvertIQ(invertIQ && name != "RTL-SDR");
     }
 
     void onSourcesChanged(std::string name, void* ctx) {
@@ -191,7 +194,7 @@ namespace sourcemenu {
 
         // Update frontend settings
         sigpath::iqFrontEnd.setDCBlocking(iqCorrection);
-        sigpath::iqFrontEnd.setInvertIQ(invertIQ);
+        sigpath::iqFrontEnd.setInvertIQ(invertIQ && selectedSource != "RTL-SDR");
         sigpath::iqFrontEnd.setDecimation(decimations.value(decimId));
         selectOffsetByName(selectedOffset);
 
@@ -310,13 +313,16 @@ namespace sourcemenu {
         }
         SmGui::Hint("Removes the spike in the middle of the spectrum that RTL sticks always show.\nEntfernt die Spitze in der Mitte des Spektrums, die RTL-Sticks immer zeigen.");
 
-        if (ImGui::Checkbox("Invert IQ##_sdrpp_inv_iq", &invertIQ)) {
-            sigpath::iqFrontEnd.setInvertIQ(invertIQ);
-            core::configManager.acquire();
-            core::configManager.conf["invertIQ"] = invertIQ;
-            core::configManager.release(true);
+        // the RTL-SDR never delivers a mirrored spectrum: no Invert IQ for it
+        if (selectedSource != "RTL-SDR") {
+            if (ImGui::Checkbox("Invert IQ##_sdrpp_inv_iq", &invertIQ)) {
+                sigpath::iqFrontEnd.setInvertIQ(invertIQ);
+                core::configManager.acquire();
+                core::configManager.conf["invertIQ"] = invertIQ;
+                core::configManager.release(true);
+            }
+            SmGui::Hint("Mirrors the spectrum. Only needed for special hardware, never for the RTL-SDR.\nSpiegelt das Spektrum. Nur für spezielle Hardware nötig, nie beim RTL-SDR.");
         }
-        SmGui::Hint("Mirrors the spectrum. Only needed for special hardware, never for the RTL-SDR.\nSpiegelt das Spektrum. Nur für spezielle Hardware nötig, nie beim RTL-SDR.");
 
         ImGui::LeftLabel("Offset mode");
         ImGui::SetNextItemWidth(itemWidth - ImGui::GetCursorPosX() - 2.0f*(lineHeight + 1.5f*spacing));
