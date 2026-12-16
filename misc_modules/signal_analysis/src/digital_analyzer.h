@@ -31,6 +31,7 @@ namespace digital_analyzer {
         bool bursty = false;
         std::string systems;      // matching systems, e.g. "DMR, P25 Phase 1, NXDN96"
         std::string details;      // feature values for the curious
+        std::string whyEn, whyDe; // the evidence in words
     };
 
     // power spectrum in dB, DC in the middle; returns resolution in Hz per bin
@@ -361,6 +362,11 @@ namespace digital_analyzer {
         // single bins up to ~25 dB over the median
         const bool carrier = a1.db > 30.0f;
 
+        // pi/4-DQPSK: the x4 line pair lies one symbol rate apart (the x2 pair, if any,
+        // only half of it), matching the cyclic rate of the signal
+        const double p4 = pairRate(a4, b4), p2 = pairRate(a2, b2);
+        const bool pi4pair = pair4 && p4 > 0 && (near(p4, rFrq, 0.04) || near(p4, rEnv, 0.04)) && !(pair2 && near(p2, p4, 0.04));
+
         // decide
         const bool constEnv = cov < 0.22;
         const bool anyLine = a2.db > LINE || a4.db > LINE || a8.db > LINE;
@@ -392,7 +398,7 @@ namespace digital_analyzer {
             r.modulation = "MFSK";
             r.symbolRate = rFrq;
         }
-        else if (!constEnv && !carrier && pair4 && a4.db > a2.db + 7.0f) {
+        else if (!constEnv && !carrier && pair4 && (a4.db > a2.db + 7.0f || pi4pair)) {
             r.modulation = "pi/4-DQPSK";
             r.symbolRate = pairRate(a4, b4);
         }
@@ -418,6 +424,80 @@ namespace digital_analyzer {
         if (r.symbolRate > 0) { r.symbolRate = snapRate(r.symbolRate); }
         r.digital = !r.modulation.empty();
         if (r.digital) { r.systems = systemsFor(r, bw, f); }
+
+        // the evidence, in words (English / German)
+        if (r.digital) {
+            char e[400], g[400];
+            const std::string& m = r.modulation;
+            const double rs = r.symbolRate;
+            if (m == "pi/4-DQPSK") {
+                snprintf(e, sizeof(e), "Two x4 spectral lines (%.0f/%.0f dB) exactly %.0f Bd apart: pi/4-DQPSK.", a4.db, b4.db, rs);
+                snprintf(g, sizeof(g), "Zwei x4-Spektrallinien (%.0f/%.0f dB) im Abstand von genau %.0f Baud: pi/4-DQPSK.", a4.db, b4.db, rs);
+            }
+            else if (m == "QPSK") {
+                snprintf(e, sizeof(e), "One x4 spectral line (%.0f dB), none at x2: QPSK; symbol rate %.0f Bd from the envelope line.", a4.db, rs);
+                snprintf(g, sizeof(g), "Eine x4-Spektrallinie (%.0f dB), keine bei x2: QPSK; Symbolrate %.0f Baud aus der Hüllkurvenlinie.", a4.db, rs);
+            }
+            else if (m == "BPSK") {
+                snprintf(e, sizeof(e), "Spectral line at x2 (%.0f dB): BPSK; %.0f Bd from the envelope line.", a2.db, rs);
+                snprintf(g, sizeof(g), "Spektrallinie bei x2 (%.0f dB): BPSK; %.0f Baud aus der Hüllkurvenlinie.", a2.db, rs);
+            }
+            else if (m == "8PSK") {
+                snprintf(e, sizeof(e), "Spectral line only at x8 (%.0f dB): 8PSK; %.0f Bd.", a8.db, rs);
+                snprintf(g, sizeof(g), "Spektrallinie nur bei x8 (%.0f dB): 8PSK; %.0f Baud.", a8.db, rs);
+            }
+            else if (m == "GMSK" || m == "MSK") {
+                snprintf(e, sizeof(e), "Constant envelope, two frequency levels (+-%.1f kHz), x2 line pair %.0f Bd apart: %s.", r.deviation / 1000, rs, m.c_str());
+                snprintf(g, sizeof(g), "Konstante Hüllkurve, zwei Frequenzstufen (+-%.1f kHz), x2-Linienpaar im Abstand von %.0f Baud: %s.", r.deviation / 1000, rs, m.c_str());
+            }
+            else if (m == "4FSK" || m == "2FSK" || m == "MFSK") {
+                snprintf(e, sizeof(e), "Constant envelope, %d frequency levels (outer +-%.1f kHz), steps at %.0f Bd: %s.", (int)peaks.size(), r.deviation / 1000, rs, m.c_str());
+                snprintf(g, sizeof(g), "Konstante Hüllkurve, %d Frequenzstufen (außen +-%.1f kHz), Wechsel mit %.0f Baud: %s.", (int)peaks.size(), r.deviation / 1000, rs, m.c_str());
+            }
+            else if (m == "OFDM") {
+                snprintf(e, sizeof(e), "Noise-like envelope (%.2f), flat spectrum, no spectral lines: many carriers at once, OFDM.", cov);
+                snprintf(g, sizeof(g), "Rauschartige Hüllkurve (%.2f), flaches Spektrum, keine Spektrallinien: viele Träger gleichzeitig, OFDM.", cov);
+            }
+            else if (m == "Chirp") {
+                snprintf(e, sizeof(e), "The frequency sweeps through the whole band again and again: chirp spread spectrum.");
+                snprintf(g, sizeof(g), "Die Frequenz läuft immer wieder durch das ganze Band: Chirp-Spreizspektrum.");
+            }
+            else if (m == "OOK/ASK") {
+                snprintf(e, sizeof(e), "The carrier is switched on and off: OOK/ASK.");
+                snprintf(g, sizeof(g), "Der Träger wird ein- und ausgeschaltet: OOK/ASK.");
+            }
+            else {
+                snprintf(e, sizeof(e), "Varying envelope with a symbol-rate line at %.0f Bd (%.0f dB) but no clean power line: linear modulation (PSK/QAM).", rs, strEnv);
+                snprintf(g, sizeof(g), "Schwankende Hüllkurve mit Symbolratenlinie bei %.0f Baud (%.0f dB), aber keine saubere Potenzlinie: lineare Modulation (PSK/QAM).", rs, strEnv);
+            }
+            r.whyEn = e;
+            r.whyDe = g;
+            // channel the width fits
+            static const double CH[] = { 6250, 12500, 25000, 50000, 100000, 200000, 1536000, 8000000 };
+            double ch = 0;
+            for (double c : CH) { if (bw <= c * 1.05) { ch = c; break; } }
+            if (ch > 0) {
+                char cs[32], csDe[32];
+                if (ch < 1e6) {
+                    snprintf(cs, sizeof(cs), "%g kHz", ch / 1000);
+                    snprintf(csDe, sizeof(csDe), "%g-kHz", ch / 1000);
+                }
+                else {
+                    snprintf(cs, sizeof(cs), "%g MHz", ch / 1e6);
+                    snprintf(csDe, sizeof(csDe), "%g-MHz", ch / 1e6);
+                }
+                char we[96], wg[96];
+                snprintf(we, sizeof(we), " Width %.1f kHz fits a %s channel.", bw / 1000, cs);
+                snprintf(wg, sizeof(wg), " Breite %.1f kHz passt zu einem %s-Kanal.", bw / 1000, csDe);
+                r.whyEn += we;
+                r.whyDe += wg;
+            }
+            if (!r.systems.empty()) {
+                const std::string first = r.systems.substr(0, r.systems.find(", "));
+                r.whyEn += " " + m + " at " + std::to_string((int)rs) + " Bd is " + first + (r.systems.find(", ") != std::string::npos ? " (or another listed system)." : ".");
+                r.whyDe += " " + m + " mit " + std::to_string((int)rs) + " Baud ist " + first + (r.systems.find(", ") != std::string::npos ? " (oder ein anderes genanntes System)." : ".");
+            }
+        }
 
         char d[260];
         snprintf(d, sizeof(d), "env %.2f | FSK levels %d | carrier %.0f dB | x2 %.0f/%.0f x4 %.0f/%.0f x8 %.0f dB | rate env %.0f (%.0f dB) frq %.0f (%.0f dB) | duty %.2f | sweep %.2f flat %.1f",

@@ -168,11 +168,11 @@ private:
             size_t comma = d.systems.find(", ");
             if (comma != std::string::npos) { also = "Also possible: " + d.systems.substr(comma + 2); }
             else if (d.systems.empty()) { also = "No known system with this modulation and rate"; }
-            full += "\n" + (also.empty() ? std::string() : also + "\n") + "Analog demodulators won't make it readable; use a decoder.";
+            full += "\n" + (SmGui::hintLanguage == 1 ? d.whyDe : d.whyEn) + "\n" + (also.empty() ? std::string() : also + "\n") + "Analog demodulators won't make it readable; use a decoder.";
         }
         if (d.valid) { full += "\n\n" + d.details; }
         const float lh = ImGui::GetTextLineHeightWithSpacing();
-        const float boxH = lh * 1.5f + lh * 5.0f + ImGui::GetStyle().WindowPadding.y;
+        const float boxH = lh * 1.5f + lh * 9.0f + ImGui::GetStyle().WindowPadding.y;
         ImGui::BeginChild(("##sigana_answer_" + _this->name).c_str(), ImVec2(0, boxH), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::SetWindowFontScale(1.5f);
         ImGui::TextColored(r.signal ? answerCol : ImVec4(0.6f, 0.6f, 0.6f, 1), "%s", answer.c_str());
@@ -180,6 +180,9 @@ private:
         ImGui::PushTextWrapPos(0);
         if (!sub.empty()) { ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1), "%s", sub.c_str()); }
         if (d.valid && d.digital) {
+            // why: the evidence in the hint language
+            const std::string& why = SmGui::hintLanguage == 1 ? d.whyDe : d.whyEn;
+            if (!why.empty()) { ImGui::TextColored(ImVec4(0.85f, 0.85f, 0.85f, 1), "%s", why.c_str()); }
             if (!also.empty()) { ImGui::TextDisabled("%s", also.c_str()); }
             ImGui::TextDisabled("Analog demodulators won't make it readable; use a decoder.");
         }
@@ -546,6 +549,14 @@ private:
                         ImGui::PushTextWrapPos(0);
                         ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1), "Likely: %s", sel.dig.systems.c_str());
                         ImGui::PopTextWrapPos();
+                    }
+                    {
+                        const std::string& why = SmGui::hintLanguage == 1 ? sel.dig.whyDe : sel.dig.whyEn;
+                        if (!why.empty()) {
+                            ImGui::PushTextWrapPos(0);
+                            ImGui::TextUnformatted(why.c_str());
+                            ImGui::PopTextWrapPos();
+                        }
                     }
                 }
                 else { ImGui::TextDisabled("Modulation: no digital pattern found"); }
