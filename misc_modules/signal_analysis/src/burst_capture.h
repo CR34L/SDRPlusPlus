@@ -567,6 +567,84 @@ namespace burst_capture {
         }
 
     public:
+        // Turns a capture into sound: demodulated (0 = NFM, 1 = AM, 2 = WFM), resampled
+        // to 48 kHz, played slower if asked (speed 1, 0.5, 0.25 by the WAV rate), and
+        // repeated with short gaps up to about 3 s so short bursts can be heard.
+        static bool renderAudio(const std::string& file, double fs, double width, int mode, double speed, const std::string& wav) {
+            std::vector<cf> x;
+            if (FILE* f = fopen(file.c_str(), "rb")) {
+                fseek(f, 0, SEEK_END);
+                const long n = ftell(f) / (long)sizeof(cf);
+                fseek(f, 0, SEEK_SET);
+                x.resize(std::max(0L, n));
+                if (fread(x.data(), sizeof(cf), x.size(), f) != x.size()) { x.clear(); }
+                fclose(f);
+            }
+            if (x.size() < 64) { return false; }
+            const double chanW = mode == 2 ? 180000.0 : mode == 1 ? std::max(width, 8000.0) : std::max(width, 12500.0);
+            double fsN = fs;
+            if (chanW * 3 < fs / 2) { x = narrow(x, fs, chanW, fsN); }
+            std::vector<float> a(x.size(), 0);
+            if (mode == 1) {
+                for (size_t i = 0; i < x.size(); i++) { a[i] = std::abs(x[i]); }
+            }
+            else {
+                for (size_t i = 1; i < x.size(); i++) { a[i] = std::arg(x[i] * std::conj(x[i - 1])); }
+            }
+            // DC off (AM carrier, FM offset), then a 6 kHz low-pass (15 kHz for WFM)
+            {
+                double m = 0;
+                for (float v : a) { m += v; }
+                m /= a.size();
+                for (auto& v : a) { v -= (float)m; }
+                const double fc = mode == 2 ? 15000.0 : 6000.0;
+                const float alpha = (float)(1 - exp(-2 * M_PI * fc / fsN));
+                float y = 0;
+                for (auto& v : a) { y += alpha * (v - y); v = y; }
+            }
+            // to 48 kHz, linear interpolation
+            const double outFs = 48000;
+            std::vector<float> o;
+            const double step = fsN / outFs;
+            for (double t = 0; t < a.size() - 1; t += step) {
+                const size_t i = (size_t)t;
+                const float fr = (float)(t - i);
+                o.push_back(a[i] * (1 - fr) + a[i + 1] * fr);
+            }
+            // loudness: 99th percentile to 0.6
+            {
+                std::vector<float> s;
+                for (float v : o) { s.push_back(fabsf(v)); }
+                std::sort(s.begin(), s.end());
+                const float ref = s.empty() ? 1 : std::max(1e-9f, s[s.size() * 99 / 100]);
+                for (auto& v : o) { v = std::clamp(v * 0.6f / ref, -1.0f, 1.0f); }
+            }
+            // short fade at both ends, repeat with gaps
+            const size_t fade = std::min<size_t>(o.size() / 4, 240);
+            for (size_t i = 0; i < fade; i++) {
+                o[i] *= (float)i / fade;
+                o[o.size() - 1 - i] *= (float)i / fade;
+            }
+            std::vector<int16_t> pcm;
+            const size_t gap = (size_t)(outFs * 0.25);
+            do {
+                for (float v : o) { pcm.push_back((int16_t)(v * 32767)); }
+                pcm.insert(pcm.end(), gap, 0);
+            } while (pcm.size() < outFs * 3 * speed && o.size() < outFs * 3);
+            // WAV, its rate lowered for slow motion
+            const uint32_t rate = (uint32_t)(outFs * speed), bytes = (uint32_t)(pcm.size() * 2);
+            FILE* f = fopen(wav.c_str(), "wb");
+            if (!f) { return false; }
+            auto w32 = [&](uint32_t v) { fwrite(&v, 4, 1, f); };
+            auto w16 = [&](uint16_t v) { fwrite(&v, 2, 1, f); };
+            fwrite("RIFF", 1, 4, f); w32(36 + bytes); fwrite("WAVEfmt ", 1, 8, f);
+            w32(16); w16(1); w16(1); w32(rate); w32(rate * 2); w16(2); w16(16);
+            fwrite("data", 1, 4, f); w32(bytes);
+            fwrite(pcm.data(), 2, pcm.size(), f);
+            fclose(f);
+            return true;
+        }
+
         // on/off pattern of env[a..b): OOK, and whether its pulses follow a pattern (a
         // few distinct lengths, like every coded transmission) or are random
         // (interference, fragments). Hysteresis of +-2 dB around thr; flickers shorter

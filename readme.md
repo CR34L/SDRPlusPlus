@@ -63,6 +63,8 @@
   rtl_433 doesn't know, it measures the pulses and suggests a flex decoder; give it a name and
   "Create decoder" - from then on every capture of that sender is decoded into bits under that
   name (list and delete under "Own decoders").
+  **Listen** plays a capture demodulated as NFM, AM or WFM, at 1x, 0.5x or 0.25x speed and
+  repeated up to ~3 s, to hear whether it is data tones, digital voice or speech.
 
 ### TETRA decoder (module "TETRA Demodulator")
 - Built in from [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator) by
@@ -160,6 +162,9 @@ open SDR++.app
   Signal, das rtl_433 nicht kennt, vermisst es die Pulse und schlägt einen Flex-Decoder vor;
   Namen vergeben, „Create decoder“ – ab dann wird jeder Mitschnitt dieses Senders unter dem
   Namen zu Bits dekodiert (Liste und Löschen unter „Own decoders“).
+  **Listen** spielt einen Mitschnitt als NFM, AM oder WFM ab, mit 1x, 0,5x oder 0,25x
+  Geschwindigkeit und auf etwa 3 s wiederholt – so hört man, ob es Datentöne, digitale Sprache
+  oder Sprache ist.
 
 ### TETRA-Decoder (Modul „TETRA Demodulator“)
 - Eingebaut aus [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator)

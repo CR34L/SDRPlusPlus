@@ -24,6 +24,10 @@
 #include <gui/tuner.h>
 #include <filesystem>
 #include <atomic>
+#include <spawn.h>
+#include <signal.h>
+#include <sys/wait.h>
+extern char** environ;
 
 SDRPP_MOD_INFO{
     /* Name:            */ "signal_analysis",
@@ -77,6 +81,7 @@ public:
         sigpath::iqFrontEnd.unbindIQStream(&iqStream);
         iqSink.stop();
         gui::waterfall.onFFTRedraw.unbindHandler(&wfHandler);
+        stopPlayback();
         burst.stop();
         core::modComManager.unregisterInterface(name);
         gui::menu.removeEntry(name);
@@ -486,6 +491,19 @@ private:
                 }
                 if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Opens the pulses in the triq.org pulse viewer (sends them to that site).\nÖffnet die Pulse im Pulse-Viewer von triq.org (schickt sie an diese Seite)."); }
             }
+            // listen: demodulate the capture and play it
+            ImGui::SameLine();
+            if (ImGui::Button(playing ? "Stop##sigana_cap_listen" : "Listen##sigana_cap_listen")) {
+                if (playing) { stopPlayback(); }
+                else { listen(sel); }
+            }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(70);
+            ImGui::Combo("##sigana_cap_lmode", &listenMode, "NFM\0AM\0WFM\0");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(70);
+            ImGui::Combo("##sigana_cap_lspeed", &listenSpeed, "1x\0" "0.5x\0" "0.25x\0");
+            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Slower playback makes data tones and their steps easier to hear (lower pitch).\nLangsamer abgespielt sind Datentöne und ihre Wechsel besser zu hören (tiefer)."); }
             ImGui::SameLine();
             if (ImGui::Button("Delete##sigana_cap_del")) {
                 burst.erase(sel.id);
@@ -591,6 +609,40 @@ private:
             showCaptures = false;
             saveConfig();
         }
+    }
+
+    // ---- listen ----
+    void listen(const burst_capture::Capture& c) {
+        stopPlayback();
+        const std::string wav = burst.dir + "/listen.wav";
+        const double speed = listenSpeed == 2 ? 0.25 : listenSpeed == 1 ? 0.5 : 1.0;
+        if (!burst_capture::Engine::renderAudio(c.file, c.fs, c.width, listenMode, speed, wav)) { return; }
+#ifdef __APPLE__
+        const char* player = "/usr/bin/afplay";
+        char* argv[] = { (char*)"afplay", (char*)wav.c_str(), NULL };
+#else
+        const char* player = "/usr/bin/aplay";
+        char* argv[] = { (char*)"aplay", (char*)"-q", (char*)wav.c_str(), NULL };
+#endif
+        pid_t pid;
+        if (posix_spawn(&pid, player, NULL, NULL, argv, environ) == 0) {
+            playPid = pid;
+            playing = true;
+            std::thread([this, pid]() {
+                int st;
+                waitpid(pid, &st, 0);
+                if (playPid == pid) {
+                    playing = false;
+                    playPid = 0;
+                }
+            }).detach();
+        }
+    }
+
+    void stopPlayback() {
+        if (playPid > 0) { kill(playPid, SIGTERM); }
+        playPid = 0;
+        playing = false;
     }
 
     void forget(double f) {
@@ -854,6 +906,10 @@ private:
     bool showCaptures = false;
     int selCapture = 0;
     char decName[32] = "";
+    int listenMode = 0;   // NFM, AM, WFM
+    int listenSpeed = 0;  // 1x, 0.5x, 0.25x
+    std::atomic<bool> playing{ false };
+    std::atomic<pid_t> playPid{ 0 };
     std::vector<double> ignoreList;
     EventHandler<ImGui::WaterFall::FFTRedrawArgs> wfHandler;
 
