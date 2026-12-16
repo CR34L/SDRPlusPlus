@@ -181,8 +181,7 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["moduleInstances"]["HackRF Source"]["enabled"] = true;
     defConfig["moduleInstances"]["Harogic Source"]["module"] = "harogic_source";
     defConfig["moduleInstances"]["Harogic Source"]["enabled"] = true;
-    defConfig["moduleInstances"]["Hermes Source"]["module"] = "hermes_source";
-    defConfig["moduleInstances"]["Hermes Source"]["enabled"] = true;
+    // Hermes Source hidden in this fork (not built by build-mac.sh)
     defConfig["moduleInstances"]["HydraSDR Source"]["module"] = "hydrasdr_source";
     defConfig["moduleInstances"]["HydraSDR Source"]["enabled"] = true;
     defConfig["moduleInstances"]["LimeSDR Source"]["module"] = "limesdr_source";
@@ -195,8 +194,7 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["moduleInstances"]["PlutoSDR Source"]["enabled"] = true;
     defConfig["moduleInstances"]["RFNM Source"]["module"] = "rfnm_source";
     defConfig["moduleInstances"]["RFNM Source"]["enabled"] = true;
-    defConfig["moduleInstances"]["RFspace Source"]["module"] = "rfspace_source";
-    defConfig["moduleInstances"]["RFspace Source"]["enabled"] = true;
+    // RFspace Source hidden in this fork (not built by build-mac.sh)
     defConfig["moduleInstances"]["RTL-SDR Source"]["module"] = "rtl_sdr_source";
     defConfig["moduleInstances"]["RTL-SDR Source"]["enabled"] = true;
     defConfig["moduleInstances"]["RTL-TCP Source"]["module"] = "rtl_tcp_source";
@@ -207,8 +205,7 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["moduleInstances"]["SDR++ Server Source"]["enabled"] = true;
     defConfig["moduleInstances"]["Spectran HTTP Source"]["module"] = "spectran_http_source";
     defConfig["moduleInstances"]["Spectran HTTP Source"]["enabled"] = true;
-    defConfig["moduleInstances"]["SpyServer Source"]["module"] = "spyserver_source";
-    defConfig["moduleInstances"]["SpyServer Source"]["enabled"] = true;
+    // SpyServer Source hidden in this fork (not built by build-mac.sh)
     defConfig["moduleInstances"]["USRP Source"]["module"] = "usrp_source";
     defConfig["moduleInstances"]["USRP Source"]["enabled"] = true;
 
