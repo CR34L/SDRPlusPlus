@@ -56,6 +56,7 @@ public:
         void* handle;
 #endif
         ModuleManager::ModuleInfo_t* info;
+        std::string path;  // the file this module was loaded from (for "show in finder")
         void (*init)();
         ModuleManager::Instance* (*createInstance)(std::string name);
         void (*deleteInstance)(ModuleManager::Instance* instance);

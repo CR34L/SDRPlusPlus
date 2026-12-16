@@ -4,6 +4,8 @@
 #include <string.h>
 #include <gui/style.h>
 #include <gui/dialogs/dialog_box.h>
+#include <stdlib.h>
+#include <filesystem>
 
 namespace module_manager_menu {
     char modName[1024];
@@ -14,6 +16,20 @@ namespace module_manager_menu {
     int modTypeId;
     bool confirmOpened = false;
     bool errorOpen = false;
+
+    // reveal the plugin file in the system file manager
+    void showInFinder(const std::string& path) {
+        if (path.empty()) { return; }
+        std::string cmd;
+#if defined(__APPLE__)
+        cmd = "open -R \"" + path + "\"";
+#elif defined(_WIN32)
+        cmd = "explorer /select,\"" + path + "\"";
+#else
+        cmd = "xdg-open \"" + std::filesystem::path(path).parent_path().string() + "\"";
+#endif
+        if (system(cmd.c_str())) { /* ignore a non-zero exit from the file manager */ }
+    }
 
     void init() {
         modName[0] = 0;
@@ -50,7 +66,30 @@ namespace module_manager_menu {
                 ImGui::TableNextRow();
 
                 ImGui::TableSetColumnIndex(0);
-                ImGui::TextUnformatted(name.c_str());
+                // the name spans the row so a right-click anywhere on it opens the menu;
+                // the delete button on the right stays clickable (item overlap)
+                ImGui::Selectable((name + "##modmgr_row").c_str(), false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowItemOverlap);
+                ImGui::SetItemAllowOverlap();
+                if (ImGui::BeginPopupContextItem(("##modmgr_ctx_" + name).c_str())) {
+                    const bool en = inst.instance->isEnabled();
+                    if (ImGui::MenuItem(("Disable##modmgr_dis_" + name).c_str(), NULL, false, en)) {
+                        core::moduleManager.disableInstance(name);
+                        modified = true;
+                    }
+                    if (ImGui::MenuItem(("Enable##modmgr_en_" + name).c_str(), NULL, false, !en)) {
+                        core::moduleManager.enableInstance(name);
+                        modified = true;
+                    }
+                    if (ImGui::MenuItem(("Show plugin in Finder##modmgr_finder_" + name).c_str())) {
+                        showInFinder(inst.module.path);
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem(("Remove instance##modmgr_rm_" + name).c_str())) {
+                        toBeRemoved = name;
+                        confirmOpened = true;
+                    }
+                    ImGui::EndPopup();
+                }
 
                 ImGui::TableSetColumnIndex(1);
                 ImGui::TextUnformatted(inst.module.info->name);
