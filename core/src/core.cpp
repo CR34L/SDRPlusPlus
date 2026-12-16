@@ -231,6 +231,7 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["moduleInstances"]["Satellite Imagery"] = "sat_imagery";  // public weather imagery viewer (this fork)
     defConfig["moduleInstances"]["Satellite Predictor"] = "sat_predict";  // weather-sat pass predictor (this fork)
     defConfig["moduleInstances"]["APT Decoder"] = "apt_decoder";  // NOAA APT image decoder (this fork)
+    defConfig["moduleInstances"]["Meteor Demodulator"] = "meteor_demodulator";  // Meteor LRPT demod -> .s file (this fork)
 
 
     // Themes

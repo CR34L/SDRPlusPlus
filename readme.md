@@ -91,6 +91,16 @@
 - Pick a source, press **Load / Refresh**, or turn on **Auto refresh** with an interval. The
   image opens in its own window. All sources are public and need no login.
 
+### Meteor-M LRPT (module "Meteor Demodulator")
+- For the Russian **Meteor-M** satellites (137 MHz, LRPT, QPSK at 72000 symbols/s). Put the
+  "Meteor Demodulator" VFO on the signal during a pass (use the Satellite Predictor for the
+  times), press **Record**, and it writes the soft symbols to a `.s` file in the chosen folder.
+- Turn that `.s` file into a picture with an **LRPT decoder** such as
+  [SatDump](https://github.com/SatDump/SatDump) or `meteor_decode`. The full in-app
+  LRPT-to-image chain (Viterbi, CCSDS framing, Reed-Solomon, image decompression) is a large
+  separate project and is intentionally left to those tools.
+- For the easier, fully in-app path, use the NOAA APT decoder below instead.
+
 ### NOAA APT decoder (module "APT Decoder")
 - Decodes the classic **NOAA 137 MHz APT** weather image live during a pass. Put the
   "APT Decoder" VFO on the satellite (use the Satellite Predictor to catch a pass),
@@ -224,6 +234,17 @@ open SDR++.app
   Himawari Full Disk (Asien/Pazifik) und ein Ganzerd-Echtfarbbild von NASA Worldview.
 - Quelle wählen, **Load / Refresh** drücken oder **Auto refresh** mit Intervall einschalten. Das
   Bild öffnet sich in einem eigenen Fenster. Alle Quellen sind öffentlich und ohne Login.
+
+### Meteor-M LRPT (Modul „Meteor Demodulator“)
+- Für die russischen **Meteor-M**-Satelliten (137 MHz, LRPT, QPSK mit 72000 Symbolen/s). Den
+  VFO „Meteor Demodulator“ während eines Überflugs auf das Signal setzen (Zeiten per Satellite
+  Predictor), **Record** drücken — die Soft-Symbole werden als `.s`-Datei in den gewählten
+  Ordner geschrieben.
+- Aus der `.s`-Datei wird ein Bild mit einem **LRPT-Decoder** wie
+  [SatDump](https://github.com/SatDump/SatDump) oder `meteor_decode`. Die vollständige
+  In-App-Kette LRPT→Bild (Viterbi, CCSDS-Framing, Reed-Solomon, Bilddekompression) ist ein
+  eigenes Großprojekt und bleibt bewusst diesen Werkzeugen überlassen.
+- Für den einfacheren, komplett in der App laufenden Weg den NOAA-APT-Decoder darunter nutzen.
 
 ### NOAA-APT-Decoder (Modul „APT Decoder“)
 - Dekodiert das klassische **NOAA-137-MHz-APT**-Wetterbild live während eines Überflugs.
