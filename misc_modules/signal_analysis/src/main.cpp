@@ -283,7 +283,18 @@ private:
             if (on) { showCaptures = true; }
             saveConfig();
         }
-        if (ImGui::Checkbox(("Show captures window##sigana_cap_win_" + name).c_str(), &showCaptures)) { saveConfig(); }
+        {
+            // big button that opens / closes the captures window, with the count
+            const int n = burst.count();
+            std::string lbl = std::string(showCaptures ? "Close captures" : "Open captures") + (n ? " (" + std::to_string(n) + ")" : "") + "###sigana_cap_btn_" + name;
+            ImGui::PushStyleColor(ImGuiCol_Button, showCaptures ? ImVec4(0.25f, 0.45f, 0.7f, 1) : ImVec4(0.2f, 0.55f, 0.3f, 1));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, showCaptures ? ImVec4(0.3f, 0.52f, 0.8f, 1) : ImVec4(0.25f, 0.65f, 0.35f, 1));
+            if (ImGui::Button(lbl.c_str(), ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFrameHeight() * 1.6f))) {
+                showCaptures = !showCaptures;
+                saveConfig();
+            }
+            ImGui::PopStyleColor(2);
+        }
         if (burst.settings.on) {
             ImGui::TextDisabled("%d captures, %d on air, %d in work", burst.count(), burst.active(), burst.pending());
         }
