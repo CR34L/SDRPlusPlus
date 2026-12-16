@@ -69,6 +69,7 @@ static const int MAX_ACTIVITY = 100;
 enum { RESUME_TIME = 0, RESUME_SILENCE = 1 };
 static inline float BTN_H() { return ImGui::GetFrameHeight() * 1.8f; }  // big, easy to hit
 static const int STOP_BACK_MS = 5000;  // Stop this soon after a signal: go back to it
+static const float NOISE_MARGIN = 3.0f;       // dB above the noise for the Noise button
 static const float AUTO_LEVEL_MARGIN = 10.0f;  // dB above the noise floor
 
 class ScannerModule : public ModuleManager::Instance {
@@ -185,9 +186,25 @@ private:
         }
 
         ImGui::LeftLabel("Level");
-        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::SliderFloat("##scanner_level", &_this->level, -150.0, 0.0, "%.1f dB")) {
-            _this->saveConfig();
+        {
+            // button behind the slider: the noise heard right now becomes the level
+            const char* nbtn = "Noise";
+            const float bw = ImGui::CalcTextSize(nbtn).x + ImGui::GetStyle().FramePadding.x * 2 + 8;
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX() - bw - gap);
+            if (ImGui::SliderFloat("##scanner_level", &_this->level, -150.0, 0.0, "%.1f dB")) {
+                _this->saveConfig();
+            }
+            ImGui::SameLine(0, gap);
+            const bool canMeasure = _this->squelchTaken;
+            if (!canMeasure) { ImGui::BeginDisabled(); }
+            if (ImGui::Button((std::string(nbtn) + "##scanner_noise_" + _this->name).c_str(), ImVec2(bw, 0))) {
+                // just above the noise on the tuned channel, so that noise is muted
+                _this->level = std::clamp<float>(_this->measured + NOISE_MARGIN, -150.0f, 0.0f);
+                _this->noiseFloor = _this->measured;
+                _this->saveConfig();
+            }
+            if (!canMeasure) { ImGui::EndDisabled(); }
         }
         if (_this->squelchTaken) {
             // what the level is compared with, so it can be set by ear and by eye
@@ -195,8 +212,8 @@ private:
             ImGui::TextColored(open ? ImVec4(0, 1, 0, 1) : ImVec4(0.6f, 0.6f, 0.6f, 1),
                                "Signal %.1f dB  |  Noise %.1f dB  %s", _this->measured, _this->noiseFloor, open ? "OPEN" : "muted");
         }
-        SmGui::Hint("The level is the squelch, while scanning and when stopped: below it the audio is muted, above it you hear the signal. Put it just above the noise.\n"
-                    "Der Pegel ist die Rauschsperre, beim Scannen und im Stand: darunter ist der Ton stumm, darüber hörst du das Signal. Knapp über das Rauschen stellen.");
+        SmGui::Hint("The level is the squelch, while scanning and when stopped: below it the audio is muted, above it you hear the signal. Put it just above the noise. \"Noise\": press on a channel with only noise to make that noise the level.\n"
+                    "Der Pegel ist die Rauschsperre, beim Scannen und im Stand: darunter ist der Ton stumm, darüber hörst du das Signal. Knapp über das Rauschen stellen. \"Noise\": auf einem Kanal mit nur Rauschen drücken, dann wird das Rauschen zum Pegel.");
 
         if (ImGui::Checkbox(("Record transmissions##scanner_rec_" + _this->name).c_str(), &_this->recordEnabled)) {
             if (!_this->recordEnabled) { _this->recordStop(); }
