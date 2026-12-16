@@ -12,7 +12,8 @@
   the CR34L UV-K5 firmware, limited to what an RTL-SDR receives: 11m CB, 10m, 6m, 4m, BOS 4m,
   FM broadcast, NAV, AIR (8.33 kHz raster), Weather SAT, 2m, Freenet, Marine, BOS 2m, MIL air,
   TETRA, 70cm, PMR446, SRD 868, 23cm. A band sets range, channel raster, mode and bandwidth
-  (AM / NFM / WFM).
+  (AM / NFM / WFM). A band narrower than the receiver bandwidth (e.g. CB) is centred and zoomed
+  in to fill the display; wider bands are scanned window by window.
 - **Play** scans the band you are tuned to right now, starts the RTL-SDR if it isn't running,
   and sets the level from the band's noise floor (+10 dB).
 - **Level = squelch**: while scanning and when stopped, the level decides what you hear. Below it the audio is
@@ -61,7 +62,9 @@ open SDR++.app
   CR34L-UV-K5-Firmware, soweit ein RTL-SDR sie empfängt: 11m CB, 10m, 6m, 4m, BOS 4m, UKW-Rundfunk,
   NAV, AIR (8,33-kHz-Raster), Wettersatelliten, 2m, Freenet, Seefunk, BOS 2m, MIL-Flugfunk, TETRA,
   70cm, PMR446, SRD 868, 23cm. Ein Band setzt Bereich, Kanalraster, Modus und Bandbreite
-  (AM / NFM / WFM).
+  (AM / NFM / WFM). Ein Band, das schmaler ist als die Empfängerbandbreite (z. B. CB), wird
+  mittig dargestellt und so gezoomt, dass es die Anzeige füllt; breitere Bänder werden Fenster für
+  Fenster gescannt.
 - **Play** scannt das Band, auf dem du gerade stehst, startet den RTL-SDR, falls er nicht läuft,
   und setzt den Pegel nach dem Grundrauschen des Bands (+10 dB).
 - **Level = Rauschsperre**: Beim Scannen und im Stand entscheidet der Pegel, was du hörst. Darunter ist der Ton
