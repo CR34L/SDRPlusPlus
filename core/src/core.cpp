@@ -220,8 +220,7 @@ int sdrpp_main(int argc, char* argv[]) {
     // defConfig["moduleInstances"]["Rigctl Server"] = "rigctl_server";
     // defConfig["moduleInstances"]["Rigctl Client"] = "rigctl_client";
     // TODO: Enable rigctl_client when ready
-    // defConfig["moduleInstances"]["Scanner"] = "scanner";
-    // TODO: Enable scanner when ready
+    defConfig["moduleInstances"]["Scanner"] = "scanner";  // band scanner (this fork)
 
 
     // Themes

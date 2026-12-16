@@ -3,20 +3,73 @@
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <signal_path/signal_path.h>
+#include <config.h>
+#include <core.h>
+#include <radio_interface.h>
+#include <recorder_interface.h>
 #include <chrono>
+#include <ctime>
+#include <vector>
+#include <algorithm>
+#include <cmath>
 
 SDRPP_MOD_INFO{
     /* Name:            */ "scanner",
-    /* Description:     */ "Frequency scanner for SDR++",
-    /* Author:          */ "Ryzerth",
-    /* Version:         */ 0, 1, 0,
+    /* Description:     */ "Frequency and band scanner for SDR++",
+    /* Author:          */ "Ryzerth; band scanner: CR34L",
+    /* Version:         */ 0, 2, 0,
     /* Max instances    */ 1
 };
+
+ConfigManager config;
+
+// demodulator IDs of the radio module (RadioModule::DemodID, not exported)
+enum { RADIO_DEMOD_NFM = 0, RADIO_DEMOD_WFM = 1, RADIO_DEMOD_AM = 2 };
+
+// Bands the scanner knows, the same plan as the CR34L UV-K5 firmware, as far as an
+// RTL-SDR (from ~24 MHz) receives them. Step = channel raster, mode/bandwidth =
+// what the radio module is set to when the band is chosen.
+struct Band {
+    const char* name;
+    double start, stop, step;
+    int mode;
+    float bandwidth;
+};
+
+static const Band BANDS[] = {
+    { "11m CB",        26565000.0,   27405000.0,  10000.0,   RADIO_DEMOD_NFM, 10000.0f },
+    { "10m",           28000000.0,   29700000.0,  10000.0,   RADIO_DEMOD_NFM, 12500.0f },
+    { "6m",            50000000.0,   52000000.0,  10000.0,   RADIO_DEMOD_NFM, 12500.0f },
+    { "4m",            70000000.0,   70500000.0,  12500.0,   RADIO_DEMOD_NFM, 12500.0f },
+    { "BOS 4m",        84015000.0,   87275000.0,  20000.0,   RADIO_DEMOD_NFM, 12500.0f },
+    { "FM broadcast",  87500000.0,  108000000.0, 100000.0,   RADIO_DEMOD_WFM, 150000.0f },
+    { "NAV",          108000000.0,  118000000.0,  50000.0,   RADIO_DEMOD_AM,  10000.0f },
+    { "AIR",          118000000.0,  137000000.0,  25000.0 / 3.0, RADIO_DEMOD_AM, 8000.0f },
+    { "Weather SAT",  137000000.0,  138000000.0,   5000.0,   RADIO_DEMOD_NFM, 38000.0f },
+    { "2m",           144000000.0,  146000000.0,  12500.0,   RADIO_DEMOD_NFM, 12500.0f },
+    { "Freenet",      149025000.0,  149100000.0,  12500.0,   RADIO_DEMOD_NFM, 12500.0f },
+    { "Marine",       156000000.0,  162050000.0,  25000.0,   RADIO_DEMOD_NFM, 12500.0f },
+    { "BOS 2m",       165210000.0,  174000000.0,  20000.0,   RADIO_DEMOD_NFM, 12500.0f },
+    { "MIL air",      225000000.0,  380000000.0,  25000.0,   RADIO_DEMOD_AM,  8000.0f },
+    { "TETRA",        380000000.0,  400000000.0,  25000.0,   RADIO_DEMOD_NFM, 25000.0f },
+    { "70cm",         430000000.0,  440000000.0,  12500.0,   RADIO_DEMOD_NFM, 12500.0f },
+    { "PMR446",       446006250.0,  446193750.0,  12500.0,   RADIO_DEMOD_NFM, 12500.0f },
+    { "SRD 868",      863000000.0,  870000000.0,  25000.0,   RADIO_DEMOD_NFM, 25000.0f },
+    { "23cm",        1240000000.0, 1300000000.0,  25000.0,   RADIO_DEMOD_NFM, 12500.0f },
+};
+static const int BAND_COUNT = sizeof(BANDS) / sizeof(BANDS[0]);
+static const int MAX_ACTIVITY = 100;
 
 class ScannerModule : public ModuleManager::Instance {
 public:
     ScannerModule(std::string name) {
         this->name = name;
+
+        // band list for the combo: "Custom" first, then the bands
+        bandTxt = std::string("Custom range") + '\0';
+        for (int i = 0; i < BAND_COUNT; i++) { bandTxt += std::string(BANDS[i].name) + '\0'; }
+
+        loadConfig();
         gui::menu.registerEntry(name, menuHandler, this, NULL);
     }
 
@@ -40,26 +93,44 @@ public:
     }
 
 private:
+    struct Activity {
+        double freq;
+        int count;
+        time_t last;
+    };
+
     static void menuHandler(void* ctx) {
         ScannerModule* _this = (ScannerModule*)ctx;
         float menuWidth = ImGui::GetContentRegionAvail().x;
-        
+
         if (_this->running) { ImGui::BeginDisabled(); }
+        ImGui::LeftLabel("Band");
+        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+        if (ImGui::Combo(("##scanner_band_" + _this->name).c_str(), &_this->bandId, _this->bandTxt.c_str())) {
+            _this->applyBand();
+            _this->saveConfig();
+        }
+        const bool custom = (_this->bandId == 0);
+        if (!custom) { ImGui::BeginDisabled(); }
         ImGui::LeftLabel("Start");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
         if (ImGui::InputDouble("##start_freq_scanner", &_this->startFreq, 100.0, 100000.0, "%0.0f")) {
             _this->startFreq = round(_this->startFreq);
+            _this->saveConfig();
         }
         ImGui::LeftLabel("Stop");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
         if (ImGui::InputDouble("##stop_freq_scanner", &_this->stopFreq, 100.0, 100000.0, "%0.0f")) {
             _this->stopFreq = round(_this->stopFreq);
+            _this->saveConfig();
         }
         ImGui::LeftLabel("Interval");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
         if (ImGui::InputDouble("##interval_scanner", &_this->interval, 100.0, 100000.0, "%0.0f")) {
-            _this->interval = round(_this->interval);
+            _this->interval = std::max<double>(round(_this->interval), 100.0);
+            _this->saveConfig();
         }
+        if (!custom) { ImGui::EndDisabled(); }
         ImGui::LeftLabel("Passband Ratio (%)");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
         if (ImGui::InputDouble("##pb_ratio_scanner", &_this->passbandRatio, 1.0, 10.0, "%0.0f")) {
@@ -70,16 +141,25 @@ private:
         if (ImGui::InputInt("##tuning_time_scanner", &_this->tuningTime, 100, 1000)) {
             _this->tuningTime = std::clamp<int>(_this->tuningTime, 100, 10000.0);
         }
-        ImGui::LeftLabel("Linger Time (ms)");
-        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::InputInt("##linger_time_scanner", &_this->lingerTime, 100, 1000)) {
-            _this->lingerTime = std::clamp<int>(_this->lingerTime, 100, 10000.0);
-        }
         if (_this->running) { ImGui::EndDisabled(); }
+
+        // resume: stay on a signal, scan on after this many seconds of silence
+        ImGui::LeftLabel("Resume after (s)");
+        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+        if (ImGui::SliderInt("##scanner_resume", &_this->resumeSec, 1, 60)) {
+            _this->saveConfig();
+        }
 
         ImGui::LeftLabel("Level");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        ImGui::SliderFloat("##scanner_level", &_this->level, -150.0, 0.0);
+        if (ImGui::SliderFloat("##scanner_level", &_this->level, -150.0, 0.0)) {
+            _this->saveConfig();
+        }
+
+        if (ImGui::Checkbox(("Record transmissions##scanner_rec_" + _this->name).c_str(), &_this->recordEnabled)) {
+            if (!_this->recordEnabled) { _this->recordStop(); }
+            _this->saveConfig();
+        }
 
         ImGui::BeginTable(("scanner_bottom_btn_table" + _this->name).c_str(), 2);
         ImGui::TableNextRow();
@@ -87,14 +167,14 @@ private:
         if (ImGui::Button(("<<##scanner_back_" + _this->name).c_str(), ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
             std::lock_guard<std::mutex> lck(_this->scanMtx);
             _this->reverseLock = true;
-            _this->receiving = false;
+            _this->setReceiving(false);
             _this->scanUp = false;
         }
         ImGui::TableSetColumnIndex(1);
         if (ImGui::Button((">>##scanner_forw_" + _this->name).c_str(), ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
             std::lock_guard<std::mutex> lck(_this->scanMtx);
             _this->reverseLock = true;
-            _this->receiving = false;
+            _this->setReceiving(false);
             _this->scanUp = true;
         }
         ImGui::EndTable();
@@ -103,37 +183,245 @@ private:
             if (ImGui::Button("Start##scanner_start", ImVec2(menuWidth, 0))) {
                 _this->start();
             }
-            ImGui::Text("Status: Idle");
+            // second pass: only the frequencies found so far (the temporary list)
+            if (_this->activity.empty()) { ImGui::BeginDisabled(); }
+            if (ImGui::Button("Scan list##scanner_list_start", ImVec2(menuWidth, 0))) {
+                _this->startList();
+            }
+            if (_this->activity.empty()) { ImGui::EndDisabled(); }
+            ImGui::TextUnformatted("Status: Idle");
         }
         else {
             if (ImGui::Button("Stop##scanner_start", ImVec2(menuWidth, 0))) {
                 _this->stop();
             }
             if (_this->receiving) {
-                ImGui::TextColored(ImVec4(0, 1, 0, 1), "Status: Receiving");
+                ImGui::TextColored(ImVec4(0, 1, 0, 1), "Status: Receiving %.4f MHz", _this->current / 1e6);
+                // a carrier or interferer: skip it now and from now on
+                if (ImGui::Button(("Block this frequency##scanner_block_" + _this->name).c_str(), ImVec2(menuWidth, 0))) {
+                    std::lock_guard<std::mutex> lck(_this->scanMtx);
+                    _this->blacklist.push_back(_this->current);
+                    _this->setReceiving(false);
+                    _this->saveConfig();
+                }
             }
             else if (_this->tuning) {
                 ImGui::TextColored(ImVec4(0, 1, 1, 1), "Status: Tuning");
+            }
+            else if (_this->listMode) {
+                ImGui::TextColored(ImVec4(1, 1, 0, 1), "Status: Scanning list (%d)", (int)_this->listFreqs.size());
             }
             else {
                 ImGui::TextColored(ImVec4(1, 1, 0, 1), "Status: Scanning");
             }
         }
+
+        _this->drawActivity(menuWidth);
+        _this->drawBlacklist(menuWidth);
+    }
+
+    // frequencies a signal was found on, most recent first; a click tunes there
+    void drawActivity(float menuWidth) {
+        std::lock_guard<std::mutex> lck(scanMtx);
+        if (!ImGui::CollapsingHeader(("Activity (" + std::to_string(activity.size()) + ")##scanner_act_" + name).c_str())) { return; }
+        if (activity.empty()) {
+            ImGui::TextDisabled("Nothing heard yet");
+            return;
+        }
+        if (ImGui::BeginTable(("scanner_act_tbl_" + name).c_str(), 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
+            ImGui::TableSetupColumn("MHz");
+            ImGui::TableSetupColumn("Hits");
+            ImGui::TableSetupColumn("Last");
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableHeadersRow();
+            double tuneTo = 0;
+            int remove = -1;
+            for (int i = 0; i < (int)activity.size(); i++) {
+                const Activity& a = activity[i];
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                char label[64];
+                snprintf(label, sizeof(label), "%.4f##scanner_act_%.0f", a.freq / 1e6, a.freq);
+                if (ImGui::Selectable(label, false, ImGuiSelectableFlags_SpanAllColumns)) { tuneTo = a.freq; }
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Text("%d", a.count);
+                ImGui::TableSetColumnIndex(2);
+                char t[16];
+                strftime(t, sizeof(t), "%H:%M:%S", localtime(&a.last));
+                ImGui::TextUnformatted(t);
+                ImGui::TableSetColumnIndex(3);
+                snprintf(label, sizeof(label), "x##scanner_act_rm_%d", i);
+                if (ImGui::SmallButton(label)) { remove = i; }  // refine: drop what isn't wanted
+            }
+            ImGui::EndTable();
+            if (remove >= 0) {
+                listForget(activity[remove].freq);
+                activity.erase(activity.begin() + remove);
+            }
+            if (tuneTo != 0) {
+                // listen there: the scan stops
+                if (running) { stopLocked(); }
+                if (!gui::waterfall.selectedVFO.empty()) { tuner::normalTuning(gui::waterfall.selectedVFO, tuneTo); }
+            }
+        }
+        if (ImGui::Button(("Clear list##scanner_act_clr_" + name).c_str(), ImVec2(menuWidth, 0))) {
+            if (listMode) { stopLocked(); }
+            activity.clear();
+        }
+    }
+
+    void drawBlacklist(float menuWidth) {
+        std::lock_guard<std::mutex> lck(scanMtx);
+        if (!ImGui::CollapsingHeader(("Blocked (" + std::to_string(blacklist.size()) + ")##scanner_bl_" + name).c_str())) { return; }
+        if (blacklist.empty()) {
+            ImGui::TextDisabled("No blocked frequencies");
+            return;
+        }
+        int remove = -1;
+        for (int i = 0; i < (int)blacklist.size(); i++) {
+            char label[64];
+            snprintf(label, sizeof(label), "x##scanner_bl_rm_%d", i);
+            if (ImGui::SmallButton(label)) { remove = i; }
+            ImGui::SameLine();
+            ImGui::Text("%.4f MHz", blacklist[i] / 1e6);
+        }
+        if (remove >= 0) {
+            blacklist.erase(blacklist.begin() + remove);
+            saveConfig();
+        }
+    }
+
+    // band chosen: take its range and raster, and set the radio to its mode
+    void applyBand() {
+        if (bandId <= 0 || bandId > BAND_COUNT) { return; }
+        const Band& b = BANDS[bandId - 1];
+        startFreq = b.start;
+        stopFreq = b.stop;
+        interval = b.step;
+        setRadioMode(b);
+    }
+
+    void setRadioMode(const Band& b) {
+        std::string vfo = gui::waterfall.selectedVFO;
+        if (vfo.empty() || !core::modComManager.interfaceExists(vfo)) { return; }
+        if (core::modComManager.getModuleName(vfo) != "radio") { return; }
+        int mode = b.mode;
+        float bw = b.bandwidth;
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_MODE, &mode, NULL);
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_BANDWIDTH, &bw, NULL);
+    }
+
+    // scan only the frequencies of the activity list, one after the other
+    void startList() {
+        if (running || activity.empty()) { return; }
+        if (workerThread.joinable()) { workerThread.join(); }
+        if (bandId > 0 && bandId <= BAND_COUNT) { setRadioMode(BANDS[bandId - 1]); }
+        listFreqs.clear();
+        for (const auto& a : activity) { listFreqs.push_back(a.freq); }
+        std::sort(listFreqs.begin(), listFreqs.end());
+        listIdx = 0;
+        current = listFreqs[0];
+        listMode = true;
+        receiving = false;
+        tuning = true;
+        lastTuneTime = std::chrono::high_resolution_clock::now();
+        running = true;
+        workerThread = std::thread(&ScannerModule::worker, this);
+    }
+
+    // an entry removed while the list is scanned: leave it out from now on
+    void listForget(double freq) {
+        for (int i = 0; i < (int)listFreqs.size(); i++) {
+            if (fabs(listFreqs[i] - freq) < interval / 2.0) {
+                listFreqs.erase(listFreqs.begin() + i);
+                if (listIdx >= i && listIdx > 0) { listIdx--; }
+                break;
+            }
+        }
+        if (listMode && listFreqs.empty()) { stopLocked(); }
     }
 
     void start() {
         if (running) { return; }
+        if (workerThread.joinable()) { workerThread.join(); }
+        if (bandId > 0 && bandId <= BAND_COUNT) { setRadioMode(BANDS[bandId - 1]); }
+        listMode = false;
         current = startFreq;
+        receiving = false;
+        tuning = false;
         running = true;
         workerThread = std::thread(&ScannerModule::worker, this);
     }
 
     void stop() {
-        if (!running) { return; }
-        running = false;
+        running = false;  // the worker may have ended on its own already: join anyway
         if (workerThread.joinable()) {
             workerThread.join();
         }
+        recordStop();
+        receiving = false;
+    }
+
+    // stop from inside the UI while scanMtx is held: the worker takes the lock, so
+    // only signal it here and let it end on its own
+    void stopLocked() {
+        running = false;
+        recordStop();
+        receiving = false;
+    }
+
+    // switch between receiving and searching; logs the hit and starts/stops recording
+    void setReceiving(bool on) {
+        if (on == receiving) { return; }
+        receiving = on;
+        if (on) {
+            logActivity(current);
+            recordStart();
+        }
+        else {
+            recordStop();
+        }
+    }
+
+    void logActivity(double freq) {
+        time_t now = time(nullptr);
+        for (auto it = activity.begin(); it != activity.end(); ++it) {
+            if (fabs(it->freq - freq) < interval / 2.0) {
+                Activity a = *it;
+                a.count++;
+                a.last = now;
+                activity.erase(it);
+                activity.insert(activity.begin(), a);
+                return;
+            }
+        }
+        activity.insert(activity.begin(), Activity{ freq, 1, now });
+        if ((int)activity.size() > MAX_ACTIVITY) { activity.pop_back(); }
+    }
+
+    bool isBlocked(double freq) {
+        for (double b : blacklist) {
+            if (fabs(b - freq) < interval / 2.0) { return true; }
+        }
+        return false;
+    }
+
+    // the recorder instance records the audio of its selected stream
+    void recordStart() {
+        if (!recordEnabled || recording) { return; }
+        if (!core::modComManager.interfaceExists("Recorder")) { return; }
+        int mode = RECORDER_MODE_AUDIO;
+        core::modComManager.callInterface("Recorder", RECORDER_IFACE_CMD_SET_MODE, &mode, NULL);
+        core::modComManager.callInterface("Recorder", RECORDER_IFACE_CMD_START, NULL, NULL);
+        recording = true;
+    }
+
+    void recordStop() {
+        if (!recording) { return; }
+        if (core::modComManager.interfaceExists("Recorder")) {
+            core::modComManager.callInterface("Recorder", RECORDER_IFACE_CMD_STOP, NULL, NULL);
+        }
+        recording = false;
     }
 
     void worker() {
@@ -142,18 +430,18 @@ private:
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             {
                 std::lock_guard<std::mutex> lck(scanMtx);
+                if (!running) { break; }
                 auto now = std::chrono::high_resolution_clock::now();
 
                 // Enforce tuning
                 if (gui::waterfall.selectedVFO.empty()) {
                     running = false;
-                    return;
+                    break;
                 }
                 tuner::normalTuning(gui::waterfall.selectedVFO, current);
 
                 // Check if we are waiting for a tune
                 if (tuning) {
-                    flog::warn("Tuning");
                     if ((std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTuneTime)).count() > tuningTime) {
                         tuning = false;
                     }
@@ -175,36 +463,46 @@ private:
                 double vfoWidth = sigpath::vfoManager.getBandwidth(gui::waterfall.selectedVFO);
 
                 if (receiving) {
-                    flog::warn("Receiving");
-                
                     float maxLevel = getMaxLevel(data, current, vfoWidth, dataWidth, wfStart, wfWidth);
                     if (maxLevel >= level) {
                         lastSignalTime = now;
                     }
-                    else if ((std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSignalTime)).count() > lingerTime) {
-                        receiving = false;
+                    else if ((std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSignalTime)).count() > resumeSec * 1000) {
+                        setReceiving(false);
+                        if (listMode) { listNext(now); }
+                    }
+                }
+                else if (listMode) {
+                    // list scan: check the current entry, else go on to the next one
+                    float maxLevel = getMaxLevel(data, current, vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth);
+                    if (maxLevel >= level && !isBlocked(current)) {
+                        lastSignalTime = now;
+                        setReceiving(true);
+                    }
+                    else {
+                        listNext(now);
                     }
                 }
                 else {
-                    flog::warn("Seeking signal");
                     double bottomLimit = current;
                     double topLimit = current;
-                    
+
                     // Search for a signal in scan direction
                     if (findSignal(scanUp, bottomLimit, topLimit, wfStart, wfEnd, wfWidth, vfoWidth, data, dataWidth)) {
+                        lastSignalTime = now;
                         gui::waterfall.releaseLatestFFT();
                         continue;
                     }
-                    
+
                     // Search for signal in the inverse scan direction if direction isn't enforced
                     if (!reverseLock) {
                         if (findSignal(!scanUp, bottomLimit, topLimit, wfStart, wfEnd, wfWidth, vfoWidth, data, dataWidth)) {
+                            lastSignalTime = now;
                             gui::waterfall.releaseLatestFFT();
                             continue;
                         }
                     }
                     else { reverseLock = false; }
-                    
 
                     // There is no signal on the visible spectrum, tune in scan direction and retry
                     if (scanUp) {
@@ -227,6 +525,18 @@ private:
                 gui::waterfall.releaseLatestFFT();
             }
         }
+        recordStop();
+    }
+
+    void listNext(std::chrono::time_point<std::chrono::high_resolution_clock> now) {
+        if (listFreqs.empty()) {
+            running = false;
+            return;
+        }
+        listIdx = (listIdx + 1) % (int)listFreqs.size();
+        current = listFreqs[listIdx];
+        lastTuneTime = now;
+        tuning = true;
     }
 
     bool findSignal(bool scanDir, double& bottomLimit, double& topLimit, double wfStart, double wfEnd, double wfWidth, double vfoWidth, float* data, int dataWidth) {
@@ -242,13 +552,15 @@ private:
 
             if (freq < bottomLimit) { bottomLimit = freq; }
             if (freq > topLimit) { topLimit = freq; }
-            
+
+            if (isBlocked(freq)) { continue; }
+
             // Check signal level
             float maxLevel = getMaxLevel(data, freq, vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth);
             if (maxLevel >= level) {
                 found = true;
-                receiving = true;
                 current = freq;
+                setReceiving(true);
                 break;
             }
         }
@@ -267,23 +579,69 @@ private:
         return max;
     }
 
+    void loadConfig() {
+        config.acquire();
+        if (config.conf.contains(name)) {
+            json& c = config.conf[name];
+            if (c.contains("band")) { bandId = std::clamp<int>(c["band"], 0, BAND_COUNT); }
+            if (c.contains("start")) { startFreq = c["start"]; }
+            if (c.contains("stop")) { stopFreq = c["stop"]; }
+            if (c.contains("interval")) { interval = c["interval"]; }
+            if (c.contains("level")) { level = c["level"]; }
+            if (c.contains("resumeSec")) { resumeSec = std::clamp<int>(c["resumeSec"], 1, 60); }
+            if (c.contains("record")) { recordEnabled = c["record"]; }
+            if (c.contains("blacklist")) {
+                for (auto& f : c["blacklist"]) { blacklist.push_back(f); }
+            }
+        }
+        config.release();
+        if (bandId > 0) {  // the band's range and raster, without touching the radio yet
+            const Band& b = BANDS[bandId - 1];
+            startFreq = b.start;
+            stopFreq = b.stop;
+            interval = b.step;
+        }
+    }
+
+    void saveConfig() {
+        config.acquire();
+        json& c = config.conf[name];
+        c["band"] = bandId;
+        c["start"] = startFreq;
+        c["stop"] = stopFreq;
+        c["interval"] = interval;
+        c["level"] = level;
+        c["resumeSec"] = resumeSec;
+        c["record"] = recordEnabled;
+        c["blacklist"] = blacklist;
+        config.release(true);
+    }
+
     std::string name;
     bool enabled = true;
-    
+
     bool running = false;
-    //std::string selectedVFO = "Radio";
+    std::string bandTxt;
+    int bandId = 0;
     double startFreq = 88000000.0;
     double stopFreq = 108000000.0;
     double interval = 100000.0;
     double current = 88000000.0;
     double passbandRatio = 10.0;
     int tuningTime = 250;
-    int lingerTime = 1000.0;
+    int resumeSec = 10;
     float level = -50.0;
-    bool receiving = true;
+    bool recordEnabled = false;
+    bool recording = false;
+    bool receiving = false;
     bool tuning = false;
     bool scanUp = true;
     bool reverseLock = false;
+    bool listMode = false;          // scanning the activity list instead of the band
+    std::vector<double> listFreqs;  // snapshot of the list being scanned, sorted
+    int listIdx = 0;
+    std::vector<Activity> activity; // temporary: RAM only, empty after a restart
+    std::vector<double> blacklist;
     std::chrono::time_point<std::chrono::high_resolution_clock> lastSignalTime;
     std::chrono::time_point<std::chrono::high_resolution_clock> lastTuneTime;
     std::thread workerThread;
@@ -291,7 +649,10 @@ private:
 };
 
 MOD_EXPORT void _INIT_() {
-    // Nothing here
+    json def = json({});
+    config.setPath(core::args["root"].s() + "/scanner_config.json");
+    config.load(def);
+    config.enableAutoSave();
 }
 
 MOD_EXPORT ModuleManager::Instance* _CREATE_INSTANCE_(std::string name) {
@@ -303,5 +664,6 @@ MOD_EXPORT void _DELETE_INSTANCE_(void* instance) {
 }
 
 MOD_EXPORT void _END_() {
-    // Nothing here
+    config.disableAutoSave();
+    config.save();
 }
