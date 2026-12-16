@@ -130,6 +130,11 @@ private:
         if (ImGui::Combo(("##scanner_band_" + _this->name).c_str(), &_this->bandId, _this->bandTxt.c_str())) {
             _this->applyBand();
             _this->saveConfig();
+            // show the chosen band, so display and band agree and Play scans it
+            if (_this->bandId > 0 && !gui::waterfall.selectedVFO.empty()) {
+                tuner::normalTuning(gui::waterfall.selectedVFO, BANDS[_this->bandId - 1].start);
+            }
+            _this->bandPicked = true;
         }
         const bool custom = (_this->bandId == 0);
         if (!custom) { ImGui::BeginDisabled(); }
@@ -584,8 +589,10 @@ private:
         if (running) { return; }
         if (workerThread.joinable()) { workerThread.join(); }
         if (!ensureSource()) { return; }
-        // scan the band shown now; outside the known bands keep the selection
-        int shown = bandOfDisplay();
+        // the band picked in the menu wins; otherwise the band shown now (outside
+        // the known bands keep the selection)
+        int shown = bandPicked ? 0 : bandOfDisplay();
+        bandPicked = false;
         if (shown) {
             bandId = shown;
             applyBand();
@@ -1006,6 +1013,7 @@ private:
     bool running = false;
     std::string bandTxt;
     int bandId = 0;
+    bool bandPicked = false;        // band chosen in the menu since the last start
     double startFreq = 88000000.0;
     double stopFreq = 108000000.0;
     double interval = 100000.0;
