@@ -62,7 +62,11 @@
   and broken packets don't ("Random pulses ... no data"). **Own decoders**: for a signal
   rtl_433 doesn't know, it measures the pulses and suggests a flex decoder; give it a name and
   "Create decoder" - from then on every capture of that sender is decoded into bits under that
-  name (list and delete under "Own decoders").
+  name (list and delete under "Own decoders"). A decoder can also carry
+  **fields**: in the field editor below the bits you name what the bits mean (id, button,
+  temperature, ...) with start, length, type (uint/int/bool/hex), scale, offset and unit,
+  optionally gated by a prefix and a minimum length; a live preview shows the result on the
+  selected capture, and from then on every matching burst is shown as readable values.
   **Listen** plays a capture demodulated as NFM, AM or WFM, at 1x, 0.5x or 0.25x speed and
   repeated up to ~3 s, to hear whether it is data tones, digital voice or speech.
 
@@ -161,7 +165,11 @@ open SDR++.app
   Störungen und kaputte Pakete nicht („Random pulses … no data“). **Eigene Decoder**: für ein
   Signal, das rtl_433 nicht kennt, vermisst es die Pulse und schlägt einen Flex-Decoder vor;
   Namen vergeben, „Create decoder“ – ab dann wird jeder Mitschnitt dieses Senders unter dem
-  Namen zu Bits dekodiert (Liste und Löschen unter „Own decoders“).
+  Namen zu Bits dekodiert (Liste und Löschen unter „Own decoders“). Ein Decoder kann auch
+  **Felder** tragen: im Feld-Editor unter den Bits benennst du, was die Bits bedeuten (ID, Taste,
+  Temperatur …) mit Start, Länge, Typ (uint/int/bool/hex), Skalierung, Offset und Einheit,
+  optional abgesichert durch ein Präfix und eine Mindestlänge; eine Live-Vorschau zeigt das
+  Ergebnis am gewählten Mitschnitt, und ab dann wird jeder passende Burst als lesbare Werte angezeigt.
   **Listen** spielt einen Mitschnitt als NFM, AM oder WFM ab, mit 1x, 0,5x oder 0,25x
   Geschwindigkeit und auf etwa 3 s wiederholt – so hört man, ob es Datentöne, digitale Sprache
   oder Sprache ist.

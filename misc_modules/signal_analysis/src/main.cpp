@@ -412,7 +412,8 @@ private:
                     ImGui::SameLine();
                     ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.45f, 1), "%s", k.c_str());
                     ImGui::SameLine();
-                    ImGui::TextDisabled("%s", v.c_str());
+                    if (v.fields.empty()) { ImGui::TextDisabled("%s", v.spec.c_str()); }
+                    else { ImGui::TextDisabled("%d fields | %s", (int)v.fields.size(), v.spec.c_str()); }
                 }
                 if (!del.empty()) {
                     decs.erase(del);
@@ -588,7 +589,10 @@ private:
                         spec = spec.substr(0, np) + "n=" + nm + (ne == std::string::npos ? "" : spec.substr(ne));
                     }
                     auto decs = burst.decoders();
-                    decs[nm] = spec;
+                    proto_decoder::Decoder nd;
+                    nd.name = nm;
+                    nd.spec = spec;
+                    decs[nm] = nd;
                     burst.setDecoders(decs);
                     saveConfig();
                     decName[0] = 0;
@@ -614,6 +618,7 @@ private:
                 ImGui::TextColored(ImVec4(0.9f, 0.9f, 0.6f, 1), "%s", sel.bits.c_str());
                 ImGui::PopTextWrapPos();
             }
+            drawFieldEditor(sel);
             const float pw = ImGui::GetContentRegionAvail().x;
             if (!sel.envPlot.empty()) {
                 ImGui::TextDisabled("Amplitude over time");
@@ -635,6 +640,124 @@ private:
         ImGui::End();
         if (!open) {
             showCaptures = false;
+            saveConfig();
+        }
+    }
+
+    // ---- field editor: give the sliced bits meaning ----
+    // Lets the user describe what the bits of an own decoder mean (id, button,
+    // temperature, ...). The result is shown live against the selected capture's bits.
+    void drawFieldEditor(const burst_capture::Capture& sel) {
+        auto decs = burst.decoders();
+        if (decs.empty()) { return; }
+        // pick the decoder to edit: keep the current one if it still exists, else first
+        if (decs.find(editName) == decs.end()) {
+            editName = decs.begin()->first;
+            editDec = decs.begin()->second;
+        }
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextUnformatted("Fields (name the bits):");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::BeginCombo("##sigana_fe_dec", editName.c_str())) {
+            for (auto& [k, v] : decs) {
+                if (ImGui::Selectable(k.c_str(), k == editName)) {
+                    editName = k;
+                    editDec = v;
+                }
+            }
+            ImGui::EndCombo();
+        }
+
+        static const char* TYPES[] = { "uint", "int", "bool", "hex" };
+        bool changed = false;
+        int del = -1;
+        if (ImGui::BeginTable("##sigana_fe_tbl", 8, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_BordersInnerV)) {
+            ImGui::TableSetupColumn("name");
+            ImGui::TableSetupColumn("start");
+            ImGui::TableSetupColumn("len");
+            ImGui::TableSetupColumn("type");
+            ImGui::TableSetupColumn("scale");
+            ImGui::TableSetupColumn("offset");
+            ImGui::TableSetupColumn("unit");
+            ImGui::TableSetupColumn("");
+            ImGui::TableHeadersRow();
+            for (size_t i = 0; i < editDec.fields.size(); i++) {
+                auto& f = editDec.fields[i];
+                ImGui::TableNextRow();
+                ImGui::PushID((int)i);
+                char nbuf[24], ubuf[12];
+                snprintf(nbuf, sizeof(nbuf), "%s", f.name.c_str());
+                snprintf(ubuf, sizeof(ubuf), "%s", f.unit.c_str());
+                ImGui::TableSetColumnIndex(0);
+                ImGui::SetNextItemWidth(90);
+                if (ImGui::InputText("##n", nbuf, sizeof(nbuf))) { f.name = nbuf; changed = true; }
+                ImGui::TableSetColumnIndex(1);
+                ImGui::SetNextItemWidth(50);
+                if (ImGui::InputInt("##s", &f.start, 0, 0)) { f.start = std::max(0, f.start); changed = true; }
+                ImGui::TableSetColumnIndex(2);
+                ImGui::SetNextItemWidth(50);
+                if (ImGui::InputInt("##l", &f.len, 0, 0)) { f.len = std::clamp(f.len, 1, 64); changed = true; }
+                ImGui::TableSetColumnIndex(3);
+                ImGui::SetNextItemWidth(60);
+                int ti = f.type == "int" ? 1 : f.type == "bool" ? 2 : f.type == "hex" ? 3 : 0;
+                if (ImGui::Combo("##t", &ti, TYPES, 4)) { f.type = TYPES[ti]; changed = true; }
+                ImGui::TableSetColumnIndex(4);
+                ImGui::SetNextItemWidth(55);
+                float sc = (float)f.scale;
+                if (ImGui::InputFloat("##sc", &sc, 0, 0, "%g")) { f.scale = sc; changed = true; }
+                ImGui::TableSetColumnIndex(5);
+                ImGui::SetNextItemWidth(55);
+                float of = (float)f.offset;
+                if (ImGui::InputFloat("##of", &of, 0, 0, "%g")) { f.offset = of; changed = true; }
+                ImGui::TableSetColumnIndex(6);
+                ImGui::SetNextItemWidth(40);
+                if (ImGui::InputText("##u", ubuf, sizeof(ubuf))) { f.unit = ubuf; changed = true; }
+                ImGui::TableSetColumnIndex(7);
+                if (ImGui::SmallButton("x")) { del = (int)i; }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        if (del >= 0) {
+            editDec.fields.erase(editDec.fields.begin() + del);
+            changed = true;
+        }
+        if (ImGui::Button("Add field##sigana_fe_add")) {
+            proto_decoder::Field f;
+            f.name = "f" + std::to_string(editDec.fields.size() + 1);
+            // start after the last field
+            for (auto& e : editDec.fields) { f.start = std::max(f.start, e.start + e.len); }
+            f.len = 8;
+            editDec.fields.push_back(f);
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Prefix##sigana_fe_prefix")) { ImGui::OpenPopup("##sigana_fe_prefixpop"); }
+        if (ImGui::BeginPopup("##sigana_fe_prefixpop")) {
+            char pbuf[32];
+            snprintf(pbuf, sizeof(pbuf), "%s", editDec.prefixHex.c_str());
+            ImGui::TextUnformatted("Row must start with (hex, e.g. {8}aa):");
+            if (ImGui::InputText("##pfx", pbuf, sizeof(pbuf))) { editDec.prefixHex = pbuf; changed = true; }
+            ImGui::SetNextItemWidth(80);
+            if (ImGui::InputInt("min bits", &editDec.minBits, 0, 0)) { editDec.minBits = std::max(0, editDec.minBits); changed = true; }
+            ImGui::EndPopup();
+        }
+
+        // live preview against this capture's bits
+        if (!sel.bits.empty() && !editDec.fields.empty()) {
+            const std::string prev = proto_decoder::applyRows(editDec, sel.bits);
+            ImGui::TextDisabled("Preview on this capture:");
+            ImGui::PushTextWrapPos(0);
+            if (prev.empty()) { ImGui::TextDisabled("(no row matches - check start/len, prefix, min bits)"); }
+            else { ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.45f, 1), "%s", prev.c_str()); }
+            ImGui::PopTextWrapPos();
+        }
+
+        if (changed) {
+            decs[editName] = editDec;
+            burst.setDecoders(decs);
             saveConfig();
         }
     }
@@ -866,8 +989,8 @@ private:
             if (c.contains("captureWindow")) { showCaptures = c["captureWindow"]; }
             if (c.contains("captureRtl433")) { burst.settings.useRtl433 = (bool)c["captureRtl433"]; }
             if (c.contains("captureDecoders") && c["captureDecoders"].is_object()) {
-                std::map<std::string, std::string> d;
-                for (auto& [k, v] : c["captureDecoders"].items()) { if (v.is_string()) { d[k] = v.get<std::string>(); } }
+                std::map<std::string, proto_decoder::Decoder> d;
+                for (auto& [k, v] : c["captureDecoders"].items()) { d[k] = proto_decoder::fromJson(k, v); }
                 burst.setDecoders(d);
             }
             if (c.contains("captureIgnore")) {
@@ -894,7 +1017,7 @@ private:
         config.conf[name]["captureRtl433"] = (bool)burst.settings.useRtl433;
         config.conf[name]["captureIgnore"] = ignoreList;
         json jd = json::object();
-        for (auto& [k, v] : burst.decoders()) { jd[k] = v; }
+        for (auto& [k, v] : burst.decoders()) { jd[k] = proto_decoder::toJson(v); }
         config.conf[name]["captureDecoders"] = jd;
         config.release(true);
     }
@@ -934,6 +1057,8 @@ private:
     bool showCaptures = false;
     int selCapture = 0;
     char decName[32] = "";
+    std::string editName;            // own decoder whose fields are being edited
+    proto_decoder::Decoder editDec;  // working copy of it
     int listenMode = 0;   // NFM, AM, WFM
     int listenSpeed = 0;  // 1x, 0.5x, 0.25x
     std::atomic<bool> playing{ false };

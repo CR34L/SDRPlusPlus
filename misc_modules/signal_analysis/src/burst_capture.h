@@ -17,6 +17,7 @@
 #include <map>
 #include <json.hpp>
 #include "digital_analyzer.h"
+#include "proto_decoder.h"
 
 // Records every burst that shows up anywhere in the received band, without tuning:
 // the wideband IQ runs through a ring buffer (a few seconds), a fast FFT of its own
@@ -186,12 +187,13 @@ namespace burst_capture {
             jobs.push_back(std::move(j));
         }
 
-        // own flex decoders for rtl_433: name -> spec ("n=name,m=OOK_PWM,s=..,l=..,r=..")
-        std::map<std::string, std::string> decoders() {
+        // own decoders: a name -> a flex spec for rtl_433 plus optional named fields
+        // (proto_decoder) that turn the sliced bits into readable values
+        std::map<std::string, proto_decoder::Decoder> decoders() {
             std::lock_guard<std::mutex> lck(decMtx);
             return decs;
         }
-        void setDecoders(const std::map<std::string, std::string>& d) {
+        void setDecoders(const std::map<std::string, proto_decoder::Decoder>& d) {
             std::lock_guard<std::mutex> lck(decMtx);
             decs = d;
         }
@@ -317,7 +319,7 @@ namespace burst_capture {
         }
 
         std::mutex decMtx;
-        std::map<std::string, std::string> decs;
+        std::map<std::string, proto_decoder::Decoder> decs;
 
         std::mutex ignMtx;
         std::vector<double> ignore;
@@ -975,8 +977,9 @@ namespace burst_capture {
         }
 
         void runRtl433(Capture& c) {
+            const auto decs = decoders();
             std::string cmd = "\"" + rtl433 + "\" -r \"" + c.file + "\" -A -F log -F json -M level";
-            for (auto& [name, spec] : decoders()) { cmd += " -X '" + spec + "'"; }
+            for (auto& [name, d] : decs) { if (!d.spec.empty()) { cmd += " -X '" + d.spec + "'"; } }
             cmd += " 2>&1";
             FILE* p = popen(cmd.c_str(), "r");
             if (!p) { return; }
@@ -999,6 +1002,10 @@ namespace burst_capture {
                         auto js = nlohmann::json::parse(l);
                         std::string s, model;
                         if (js.contains("model")) { model = js["model"].get<std::string>(); }
+                        // an own decoder with fields produces its own named line below;
+                        // skip rtl_433's raw flex dump for it
+                        auto it = decs.find(model);
+                        if (it != decs.end() && !it->second.fields.empty()) { continue; }
                         for (auto& [k, v] : js.items()) {
                             if (k == "time" || k == "model" || k == "mic" || k == "mod" || k == "freq" || k == "rssi" || k == "snr" || k == "noise") { continue; }
                             s += (s.empty() ? "" : ", ") + k + "=" + (v.is_string() ? v.get<std::string>() : v.dump());
@@ -1024,6 +1031,23 @@ namespace burst_capture {
             if (g != std::string::npos) {
                 size_t e = analysis.find('\n', g);
                 c.guess = analysis.substr(g + 21, e - g - 21);
+            }
+
+            // own decoders with fields: turn the sliced bits into named values. The
+            // bits of an own decoder appear in rtl_433's analyzer output (c.bits); each
+            // decoder with fields reads them and prepends readable lines to c.decoded.
+            if (!c.bits.empty()) {
+                std::string named;
+                for (auto& [name, d] : decs) {
+                    if (d.fields.empty()) { continue; }
+                    named += proto_decoder::applyRows(d, c.bits);
+                }
+                if (!named.empty()) {
+                    c.decoded = named + c.decoded;
+                    if (c.summary.empty() || c.summary == c.guess) {
+                        c.summary = named.substr(0, named.find('\n'));
+                    }
+                }
             }
         }
     };
