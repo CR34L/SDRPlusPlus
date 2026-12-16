@@ -90,48 +90,76 @@ private:
         }
 
         ImGui::Text("%.4f MHz", f / 1e6);
-        if (r.signal) {
-            ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.6f, 1), "%s", r.text.c_str());
-            if (r.mode >= 0) {
-                ImGui::SameLine();
-                ImGui::TextDisabled("-> %s", MODE_NAMES[r.mode]);
-            }
-        }
-        else {
-            ImGui::TextDisabled("%s", r.text.empty() ? "No signal" : r.text.c_str());
-        }
 
-        // digital: modulation, symbol rate, matching systems
         digital_analyzer::Result d;
+        bool pending;
         {
             std::lock_guard<std::mutex> lck(_this->mtx);
             d = _this->dig;
         }
-        if (r.signal && d.valid) {
-            if (d.digital) {
-                char line[160];
-                int k = snprintf(line, sizeof(line), "Digital: %s", d.modulation.c_str());
-                if (d.symbolRate > 0) { k += snprintf(line + k, sizeof(line) - k, ", %.0f Bd", d.symbolRate); }
-                if (d.deviation > 0 && d.modulation.find("FSK") != std::string::npos) { k += snprintf(line + k, sizeof(line) - k, ", +-%.1f kHz", d.deviation / 1000.0); }
-                if (d.bursty) { snprintf(line + k, sizeof(line) - k, ", bursts"); }
-                ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1), "%s", line);
-                if (!d.systems.empty()) {
-                    ImGui::PushTextWrapPos(0);
-                    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1), "Likely: %s", d.systems.c_str());
-                    ImGui::PopTextWrapPos();
-                }
-                else {
-                    ImGui::TextDisabled("No known system matches");
-                }
-            }
-            else {
-                ImGui::TextDisabled("No digital pattern: analog or unknown");
-            }
-            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", d.details.c_str()); }
+        {
+            std::lock_guard<std::mutex> lck(_this->capMtx);
+            pending = _this->capArmed && !d.valid;
         }
-        else if (r.signal && r.snr < MIN_SNR_DIGITAL) {
-            ImGui::TextDisabled("Too weak for the digital analysis (%.0f dB)", r.snr);
+
+        // the answer first: what is this signal?
+        ImGui::Spacing();
+        ImGui::TextDisabled("What is this signal?");
+        const ImVec4 answerCol(1.0f, 0.85f, 0.3f, 1);
+        std::string answer, sub;
+        if (!r.signal) {
+            answer = "No signal";
         }
+        else if (d.valid && d.digital) {
+            // first matching system, else the modulation
+            std::string first = d.systems.substr(0, d.systems.find(", "));
+            answer = first.empty() ? ("Digital " + d.modulation) : first;
+            char b[160];
+            int k = snprintf(b, sizeof(b), "Digital, %s", d.modulation.c_str());
+            if (d.symbolRate > 0) { k += snprintf(b + k, sizeof(b) - k, ", %.0f Bd", d.symbolRate); }
+            if (d.deviation > 0 && d.modulation.find("FSK") != std::string::npos) { k += snprintf(b + k, sizeof(b) - k, ", +-%.1f kHz", d.deviation / 1000.0); }
+            k += snprintf(b + k, sizeof(b) - k, ", %.1f kHz wide", r.width / 1000.0);
+            if (d.bursty) { snprintf(b + k, sizeof(b) - k, ", bursts"); }
+            sub = b;
+        }
+        else if (d.valid) {
+            answer = std::string("Analog ") + (r.mode >= 0 ? MODE_NAMES[r.mode] : "or unknown");
+            sub = r.text;
+        }
+        else if (r.snr < MIN_SNR_DIGITAL) {
+            answer = r.mode >= 0 ? MODE_NAMES[r.mode] : "Unclear";
+            char b[120];
+            snprintf(b, sizeof(b), "%s; too weak to check for digital (%.0f dB, needs %.0f)", r.text.c_str(), r.snr, MIN_SNR_DIGITAL);
+            sub = b;
+        }
+        else {
+            answer = pending ? "Analysing..." : "Unclear";
+            sub = r.text;
+        }
+        ImGui::SetWindowFontScale(1.5f);
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(r.signal ? answerCol : ImVec4(0.6f, 0.6f, 0.6f, 1), "%s", answer.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::SetWindowFontScale(1.0f);
+        if (!sub.empty()) {
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1), "%s", sub.c_str());
+            ImGui::PopTextWrapPos();
+        }
+        if (d.valid && d.digital) {
+            size_t comma = d.systems.find(", ");
+            if (comma != std::string::npos) {
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextDisabled("Also possible: %s", d.systems.substr(comma + 2).c_str());
+                ImGui::PopTextWrapPos();
+            }
+            else if (d.systems.empty()) {
+                ImGui::TextDisabled("No known system with this modulation and rate");
+            }
+            ImGui::TextDisabled("Analog demodulators won't make it readable; use a decoder.");
+        }
+        if (d.valid && ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", d.details.c_str()); }
+        ImGui::Spacing();
 
         // quick select: demodulator in use blue, suggestion green
         const float gap = ImGui::GetStyle().ItemSpacing.x;
