@@ -1,6 +1,7 @@
 #define GImGui (ImGui::GetCurrentContext())
 
 #include <imgui.h>
+#include <chrono>
 #include <config.h>
 #include <core.h>
 #include <gui/style.h>
@@ -291,23 +292,44 @@ private:
     }
 
     // CR34L: the most important facts in plain words
+    // fixed height and the last network data held for a few seconds, so the sidebar
+    // doesn't jump or flicker when the sync comes and goes
     void drawSummary() {
-        int dec_st = osmotetradecoder.getRxState();
-        if (dec_st != 2) {
-            ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.1f, 1.0f), "%s", symbolExtractor.sync ? "Synchronising..." : "No TETRA signal (put the VFO on a carrier)");
-            return;
+        const auto now = std::chrono::steady_clock::now();
+        if (osmotetradecoder.getRxState() == 2) {
+            sumMcc = osmotetradecoder.getMcc();
+            sumMnc = osmotetradecoder.getMnc();
+            sumCc = osmotetradecoder.getCc();
+            sumEnc = osmotetradecoder.getAirEncryption();
+            sumDl = osmotetradecoder.getDlFreq();
+            sumUl = osmotetradecoder.getUlFreq();
+            sumSeen = now;
+            sumValid = true;
         }
-        const int mcc = osmotetradecoder.getMcc();
-        const char* country = mcc == 262 ? "Germany" : mcc == 232 ? "Austria" : mcc == 228 ? "Switzerland" : mcc == 204 ? "Netherlands" :
-                              mcc == 208 ? "France" : mcc == 260 ? "Poland" : mcc == 230 ? "Czechia" : mcc == 238 ? "Denmark" : mcc == 901 ? "International" : "";
-        ImGui::Text("Network: MCC %03d %s | MNC %d | CC 0x%02x", mcc, country, osmotetradecoder.getMnc(), osmotetradecoder.getCc());
-        const bool enc = osmotetradecoder.getAirEncryption();
-        ImGui::TextUnformatted("Encryption:");
-        ImGui::SameLine();
-        if (enc) { ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.3f, 1.0f), "YES - encrypted network"); }
-        else { ImGui::TextColored(ImVec4(0.3f, 0.95f, 0.3f, 1.0f), "NO - clear mode"); }
-        ImGui::Text("Cell: DL %.4f MHz, UL %.4f MHz", osmotetradecoder.getDlFreq() / 1e6, osmotetradecoder.getUlFreq() / 1e6);
+        const double age = std::chrono::duration<double>(now - sumSeen).count();
+        const float lh = ImGui::GetTextLineHeightWithSpacing();
+        ImGui::BeginChild(CONCAT("##_tetrademod_sum_", name), ImVec2(0, lh * 4.2f), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PushTextWrapPos(0);
+        if (!sumValid || age > 10.0) {
+            ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.1f, 1.0f), "%s", symbolExtractor.sync ? "Synchronising..." : "No TETRA signal (put the VFO on a carrier)");
+        }
+        else {
+            const int mcc = sumMcc;
+            const char* country = mcc == 262 ? "Germany" : mcc == 232 ? "Austria" : mcc == 228 ? "Switzerland" : mcc == 204 ? "Netherlands" :
+                                  mcc == 208 ? "France" : mcc == 260 ? "Poland" : mcc == 230 ? "Czechia" : mcc == 238 ? "Denmark" : mcc == 901 ? "International" : "";
+            ImGui::Text("MCC %03d %s, MNC %d, CC 0x%02x", mcc, country, sumMnc, sumCc);
+            if (sumEnc) { ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.3f, 1.0f), "Encrypted network"); }
+            else { ImGui::TextColored(ImVec4(0.3f, 0.95f, 0.3f, 1.0f), "No air encryption"); }
+            ImGui::Text("DL %.4f / UL %.4f MHz", sumDl / 1e6, sumUl / 1e6);
+            if (age > 2.0) { ImGui::TextDisabled("(last seen %.0f s ago)", age); }
+        }
+        ImGui::PopTextWrapPos();
+        ImGui::EndChild();
     }
+    int sumMcc = 0, sumMnc = 0, sumCc = 0;
+    bool sumEnc = false, sumValid = false;
+    double sumDl = 0, sumUl = 0;
+    std::chrono::steady_clock::time_point sumSeen;
 
     // CR34L: separate window with everything the decoder knows
     static void drawWindow(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
