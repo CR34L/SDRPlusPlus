@@ -210,6 +210,8 @@ public:
             config.conf["devices"][selectedDevName]["offsetTuning"] = offsetTuning;
             config.conf["devices"][selectedDevName]["rtlAgc"] = rtlAgc;
             config.conf["devices"][selectedDevName]["tunerAgc"] = tunerAgc;
+            // a new device starts at full gain: at 0.0 dB the RTL-SDR hears nothing
+            if (!gainList.empty()) { gainId = gainList.size() - 1; }
             config.conf["devices"][selectedDevName]["gain"] = gainId;
         }
 
