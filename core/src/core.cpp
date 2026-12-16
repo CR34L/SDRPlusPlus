@@ -223,6 +223,7 @@ int sdrpp_main(int argc, char* argv[]) {
     // defConfig["moduleInstances"]["Rigctl Client"] = "rigctl_client";
     // TODO: Enable rigctl_client when ready
     defConfig["moduleInstances"]["Scanner"] = "scanner";  // band scanner (this fork)
+    defConfig["moduleInstances"]["TETRA Demodulator"] = "tetra_demodulator";  // TETRA decoder (this fork)
 
 
     // Themes

@@ -40,6 +40,18 @@
   marks them with a red *blocked* badge, and the signal just left with a grey *skipped* badge.
 - Settings, blocklist and band are saved in `scanner_config.json`.
 
+### TETRA decoder (module "TETRA Demodulator")
+- Built in from [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator) by
+  cropinghigh (GPL-3.0, based on osmo-tetra). Put its VFO on a TETRA carrier.
+- The **TETRA** window shows everything the decoder knows: network (MCC/country, MNC, colour code),
+  **encryption yes/no**, cell DL/UL frequency and usage, constellation, signal quality, frame
+  numbers, timeslots, access codes and cell flags. Voice of networks in clear mode is played.
+- No keys are loaded: encrypted traffic stays encrypted.
+- Note: in Germany listening to radio traffic not meant for you is prohibited (§ 5 TDDDG), even
+  if it is not encrypted.
+- The ETSI TETRA speech codec is not part of this repository; `build-mac.sh` downloads it from
+  etsi.org, checks it and applies the patches.
+
 ### RTL-SDR and general
 - New RTL-SDR devices start at full gain (0 dB was silence); RTL AGC, Bias-T and Offset Tuning
   off, IQ correction on.
@@ -98,6 +110,19 @@ open SDR++.app
   Das Spektrum markiert sie mit einem roten Badge *blocked*, das gerade verlassene Signal mit einem
   grauen *skipped*.
 - Einstellungen, Sperrliste und Band werden in `scanner_config.json` gespeichert.
+
+### TETRA-Decoder (Modul „TETRA Demodulator“)
+- Eingebaut aus [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator)
+  von cropinghigh (GPL-3.0, basiert auf osmo-tetra). Dessen VFO auf einen TETRA-Träger setzen.
+- Das Fenster **TETRA** zeigt alles, was der Decoder weiß: Netz (MCC/Land, MNC, Colour Code),
+  **Verschlüsselung ja/nein**, Zelle mit DL/UL-Frequenz und Nutzung, Konstellation, Signalqualität,
+  Rahmennummern, Zeitschlitze, Zugangscodes und Zellen-Flags. Sprache unverschlüsselter Netze
+  (Clear Mode) wird wiedergegeben.
+- Es werden keine Schlüssel geladen: verschlüsselter Verkehr bleibt verschlüsselt.
+- Hinweis: In Deutschland ist das Abhören von Funkverkehr, der nicht für dich bestimmt ist,
+  verboten (§ 5 TDDDG), auch wenn er unverschlüsselt ist.
+- Der ETSI-TETRA-Sprachcodec ist nicht Teil dieses Repositorys; `build-mac.sh` lädt ihn von
+  etsi.org, prüft ihn und wendet die Patches an.
 
 ### RTL-SDR und Allgemeines
 - Neue RTL-SDR-Geräte starten mit voller Verstärkung (0 dB war Stille); RTL AGC, Bias-T und

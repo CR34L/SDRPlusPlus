@@ -22,3 +22,5 @@ decoder_modules/mystery_decoder
 decoder_modules/tetra_decoder
 misc_modules/modulation_monitor
 build.log
+decoder_modules/tetra_demodulator/src/decoder/codec/
+decoder_modules/tetra_demodulator/src/decoder/etsi_codec-patches/*.zip
