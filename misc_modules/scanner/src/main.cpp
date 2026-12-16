@@ -263,7 +263,7 @@ private:
     // frequencies a signal was found on, most recent first; a click tunes there
     void drawActivity(float menuWidth) {
         std::lock_guard<std::mutex> lck(scanMtx);
-        if (!ImGui::CollapsingHeader(("Activity (" + std::to_string(activity.size()) + ")##scanner_act_" + name).c_str())) { return; }
+        if (!ImGui::CollapsingHeader(("Activity (" + std::to_string(activity.size()) + ")###scanner_act_" + name).c_str(), ImGuiTreeNodeFlags_DefaultOpen)) { return; }
         if (activity.empty()) {
             ImGui::TextDisabled("Nothing heard yet");
             return;
@@ -377,7 +377,7 @@ private:
 
     void drawBlacklist(float menuWidth) {
         std::lock_guard<std::mutex> lck(scanMtx);
-        if (!ImGui::CollapsingHeader(("Blocked (" + std::to_string(blacklist.size()) + ")##scanner_bl_" + name).c_str())) { return; }
+        if (!ImGui::CollapsingHeader(("Blocked (" + std::to_string(blacklist.size()) + ")###scanner_bl_" + name).c_str())) { return; }
         if (blacklist.empty()) {
             ImGui::TextDisabled("No blocked frequencies");
             return;

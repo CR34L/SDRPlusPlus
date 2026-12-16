@@ -1,5 +1,6 @@
 #include <gui/menus/display.h>
 #include <imgui.h>
+#include <gui/smgui.h>
 #include <gui/gui.h>
 #include <core.h>
 #include <gui/colormaps.h>
@@ -101,6 +102,8 @@ namespace displaymenu {
         gui::waterfall.setFFTSmoothing(fftSmoothing);
         snrSmoothing = core::configManager.conf["snrSmoothing"];
         snrSmoothingSpeed = core::configManager.conf["snrSmoothingSpeed"];
+        SmGui::hintLanguage = std::clamp<int>(core::configManager.conf["hintLanguage"], 0, 1);
+        SmGui::showHints = core::configManager.conf["showHints"];
         gui::waterfall.setSNRSmoothing(snrSmoothing);
         updateFFTSpeeds();
 
@@ -128,6 +131,20 @@ namespace displaymenu {
 
     void draw(void* ctx) {
         float menuWidth = ImGui::GetContentRegionAvail().x;
+
+        // explanations under the settings: on/off and their language
+        if (ImGui::Checkbox("Show Hints##_sdrpp", &SmGui::showHints)) {
+            core::configManager.acquire();
+            core::configManager.conf["showHints"] = SmGui::showHints;
+            core::configManager.release(true);
+        }
+        ImGui::LeftLabel("Hint Language");
+        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+        if (ImGui::Combo("##_sdrpp_hint_lang", &SmGui::hintLanguage, "English\0Deutsch\0")) {
+            core::configManager.acquire();
+            core::configManager.conf["hintLanguage"] = SmGui::hintLanguage;
+            core::configManager.release(true);
+        }
         if (ImGui::Checkbox("Show Waterfall##_sdrpp", &showWaterfall)) {
             setWaterfallShown(showWaterfall);
         }

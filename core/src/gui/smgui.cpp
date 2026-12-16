@@ -2,6 +2,7 @@
 #include "style.h"
 #include <gui/widgets/stepped_slider.h>
 #include <gui/gui.h>
+#include <cstring>
 
 namespace SmGui {
     std::map<FormatString, const char*> fmtStr = {
@@ -474,11 +475,17 @@ namespace SmGui {
         if (rdl) { rdl->pushStep(DRAW_STEP_SAME_LINE, false); }
     }
 
+    int hintLanguage = HINT_LANG_EN;
+    bool showHints = true;
+
     void Hint(const char* text) {
-        if (serverMode) { return; }
+        if (serverMode || !showHints) { return; }
+        const char* nl = strchr(text, '\n');
+        std::string line = !nl ? std::string(text)
+                         : (hintLanguage == HINT_LANG_DE ? std::string(nl + 1) : std::string(text, nl - text));
         ImGui::PushFont(style::smallFont);
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
-        ImGui::TextWrapped("%s", text);
+        ImGui::TextWrapped("%s", line.c_str());
         ImGui::PopStyleColor();
         ImGui::PopFont();
     }

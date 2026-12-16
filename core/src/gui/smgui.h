@@ -112,8 +112,12 @@ namespace SmGui {
     // Format functions
     void FillWidth();
     void SameLine();
-    // Small dimmed subtitle below the previous item (local UI only; nothing in server mode)
+    // Small dimmed subtitle below the previous item (local UI only; nothing in server mode).
+    // text = "English\nGerman": only the line of the chosen language is shown.
     void Hint(const char* text);
+    enum { HINT_LANG_EN, HINT_LANG_DE };
+    extern int hintLanguage;  // set from the Display menu
+    extern bool showHints;
     void BeginDisabled();
     void EndDisabled();
 
