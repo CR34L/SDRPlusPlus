@@ -953,6 +953,11 @@ private:
                     continue;
                 }
 
+                // analyse what the scan stopped on; before acquireLatestFFT, because
+                // copyRawFFT takes the waterfall's buffer lock, which the FFT thread
+                // holds while it waits for the latest-FFT lock (lock order)
+                if (receiving) { analyzeAt(current); }
+
                 // Get FFT data
                 int dataWidth = 0;
                 float* data = gui::waterfall.acquireLatestFFT(dataWidth);
@@ -985,7 +990,6 @@ private:
                 // level on the current channel: shown in the menu, and it opens the audio
                 measured = getMaxLevel(data, current, vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth);
                 gate(receiving && measured >= level);
-                if (receiving) { analyzeAt(current); }
 
                 if (receiving) {
                     float maxLevel = getMaxLevel(data, current, vfoWidth, dataWidth, wfStart, wfWidth);

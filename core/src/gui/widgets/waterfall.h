@@ -151,7 +151,8 @@ namespace ImGui {
         float* acquireLatestFFT(int& width);
         void releaseLatestFFT();
         // copy of the newest FFT line at full resolution (whole bandwidth, low to
-        // high, dB), e.g. for signal analysis; false if there is none yet
+        // high, dB), e.g. for signal analysis; false if there is none yet.
+        // Never call it while holding acquireLatestFFT(): deadlock with the FFT thread.
         bool copyRawFFT(std::vector<float>& out);
 
         bool centerFreqMoved = false;
