@@ -129,6 +129,9 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["showHints"] = true;
     defConfig["hintLanguage"] = 0;  // 0 English, 1 Deutsch
     defConfig["frequency"] = 100000000.0;
+    defConfig["zoom"] = 1.0;        // last zoom slider position (this fork)
+    defConfig["viewOffset"] = 0.0;
+    defConfig["playing"] = false;   // source was running at the last exit
     defConfig["fullWaterfallUpdate"] = false;
     defConfig["max"] = 0.0;
     defConfig["maximized"] = false;
@@ -223,6 +226,7 @@ int sdrpp_main(int argc, char* argv[]) {
     // defConfig["moduleInstances"]["Rigctl Client"] = "rigctl_client";
     // TODO: Enable rigctl_client when ready
     defConfig["moduleInstances"]["Scanner"] = "scanner";  // band scanner (this fork)
+    defConfig["moduleInstances"]["Signal Analysis"] = "signal_analysis";  // modulation guess (this fork)
     defConfig["moduleInstances"]["TETRA Demodulator"] = "tetra_demodulator";  // TETRA decoder (this fork)
 
 

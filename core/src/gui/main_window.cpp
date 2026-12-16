@@ -282,6 +282,11 @@ void MainWindow::draw() {
 
     sigpath::vfoManager.updateFromWaterfall(&gui::waterfall);
 
+    // CR34L: keep the last state for the next start, whoever changed it (menu,
+    // scanner, plugins), and bring it back a few frames after start
+    restoreSession(vfo);
+    saveSession(vfo);
+
     // Handle selection of another VFO
     if (gui::waterfall.selectedVFOChanged) {
         gui::freqSelect.setFrequency((vfo != NULL) ? (vfo->generalOffset + gui::waterfall.getCenterFrequency()) : gui::waterfall.getCenterFrequency());
@@ -657,8 +662,54 @@ void MainWindow::draw() {
     }
 }
 
+void MainWindow::restoreSession(ImGui::WaterfallVFO* vfo) {
+    if (sessionRestored || ++sessionFrames < 10) { return; }
+    sessionRestored = true;
+    core::configManager.acquire();
+    float zoom = core::configManager.conf["zoom"];
+    double viewOff = core::configManager.conf["viewOffset"];
+    bool wasPlaying = core::configManager.conf["playing"];
+    core::configManager.release();
+
+    // zoom as the slider maps it: 0..1 squared onto 1 kHz..bandwidth
+    double wfBw = gui::waterfall.getBandwidth();
+    if (zoom < 1.0f && wfBw > 1000.0) {
+        bw = std::clamp<float>(zoom, 0.0f, 1.0f);
+        double factor = (double)bw * (double)bw;
+        gui::waterfall.setViewBandwidth(std::min<double>(1000.0 + factor * (wfBw - 1000.0), wfBw));
+        gui::waterfall.setViewOffset(viewOff);
+    }
+    if (wasPlaying && !playing) { setPlayState(true); }
+}
+
+void MainWindow::saveSession(ImGui::WaterfallVFO* vfo) {
+    if (!sessionRestored) { return; }
+    auto now = std::chrono::steady_clock::now();
+    if (now - lastSessionSave < std::chrono::seconds(1)) { return; }
+    lastSessionSave = now;
+    const double center = gui::waterfall.getCenterFrequency();
+    const double off = vfo ? vfo->generalOffset : 0.0;
+    const double viewOff = gui::waterfall.getViewOffset();
+    if (center == savedCenter && off == savedOffset && bw == savedZoom && viewOff == savedViewOffset) { return; }
+    savedCenter = center;
+    savedOffset = off;
+    savedZoom = bw;
+    savedViewOffset = viewOff;
+    core::configManager.acquire();
+    core::configManager.conf["frequency"] = center;
+    if (vfo) { core::configManager.conf["vfoOffsets"][gui::waterfall.selectedVFO] = off; }
+    core::configManager.conf["zoom"] = bw;
+    core::configManager.conf["viewOffset"] = viewOff;
+    core::configManager.release(true);
+}
+
 void MainWindow::setPlayState(bool _playing) {
     if (_playing == playing) { return; }
+    if (sessionRestored) {
+        core::configManager.acquire();
+        core::configManager.conf["playing"] = _playing;
+        core::configManager.release(true);
+    }
     if (_playing) {
         sigpath::iqFrontEnd.flushInputBuffer();
         sigpath::sourceManager.start();

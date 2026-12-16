@@ -28,17 +28,19 @@
   **Scan list** scans only these frequencies, so the list can be refined pass by pass.
   Right click: Tune here, *Save to Frequency Manager* (into a list named after the band,
   with mode and bandwidth), Copy frequency, Block frequency, Remove.
-- **Signal** (analyzer): guesses the modulation of the signal you are on from the spectrum
-  (occupied bandwidth, carrier, position): NFM, WFM, AM, USB/LSB, CW. Quick select buttons for
-  the demodulator: blue = in use, green = suggestion. A click switches and remembers the
-  demodulator for this frequency; it comes back whenever the scan stops there or you tune there,
-  and Activity shows it. A rule of thumb, not a decoder.
 - **Record transmissions**: records every received transmission with the Recorder.
 - While receiving: **Block** (red) and **Save** (green, into the band's list in the Frequency
   Manager) in one row; stopped, **Save** stores the tuned frequency.
 - **Blocked**: frequencies to skip (constant carriers, interference); saved, editable. The spectrum
   marks them with a red *blocked* badge, and the signal just left with a grey *skipped* badge.
 - Settings, blocklist and band are saved in `scanner_config.json`.
+
+### Signal Analysis (module "Signal Analysis")
+- Guesses the modulation of the signal on the selected VFO from the spectrum (occupied
+  bandwidth, carrier, position): NFM, WFM, AM, USB/LSB, CW. A rule of thumb, not a decoder.
+- Quick select buttons for the demodulator: blue = in use, green = suggestion. A click switches
+  and remembers the demodulator for this frequency; it comes back whenever you or the scanner
+  tune there, and the previous one when you leave. The scanner's Activity list shows it.
 
 ### TETRA decoder (module "TETRA Demodulator")
 - Built in from [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator) by
@@ -58,6 +60,8 @@
 - Offset Tuning is only shown for E4000 tuners; Invert IQ is hidden for the RTL-SDR.
 - Short explanations under the options. **Display → Show Hints** turns them on or off,
   **Hint Language** picks English or Deutsch.
+- **Last state on restart**: frequency, VFO, zoom and whether the source was running come back,
+  also when the scanner or a plugin tuned.
 - Recorder default folder on macOS: `~/Music/sdr++/recordings`.
 - Hidden or removed: Rigctl Server (hidden by default), SpyServer, RFspace and Hermes sources,
   developer test entries in the Debug menu.
@@ -98,11 +102,6 @@ open SDR++.app
   dorthin ab. **Scan list** scannt nur diese Frequenzen, so lässt sich die Liste Runde für Runde
   verfeinern. Rechtsklick: Tune here, *Save to Frequency Manager* (in eine Liste mit dem Bandnamen,
   mit Modus und Bandbreite), Copy frequency, Block frequency, Remove.
-- **Signal** (Analyzer): schätzt aus dem Spektrum die Modulation des Signals, auf dem du stehst
-  (belegte Bandbreite, Träger, Lage): NFM, WFM, AM, USB/LSB, CW. Schnellwahl-Buttons für den
-  Demodulator: blau = aktiv, grün = Vorschlag. Ein Klick schaltet um und merkt sich den
-  Demodulator für diese Frequenz; er kommt wieder, sobald der Scan dort hält oder du dorthin
-  abstimmst, und steht in der Activity-Liste. Eine Faustregel, kein Decoder.
 - **Record transmissions**: nimmt jede empfangene Aussendung mit dem Recorder auf.
 - Beim Empfang: **Block** (rot) und **Save** (grün, in die Bandliste des Frequency Managers) in
   einer Zeile; im Stand speichert **Save** die eingestellte Frequenz.
@@ -110,6 +109,13 @@ open SDR++.app
   Das Spektrum markiert sie mit einem roten Badge *blocked*, das gerade verlassene Signal mit einem
   grauen *skipped*.
 - Einstellungen, Sperrliste und Band werden in `scanner_config.json` gespeichert.
+
+### Signal-Analyse (Modul „Signal Analysis“)
+- Schätzt aus dem Spektrum die Modulation des Signals auf dem gewählten VFO (belegte Bandbreite,
+  Träger, Lage): NFM, WFM, AM, USB/LSB, CW. Eine Faustregel, kein Decoder.
+- Schnellwahl-Buttons für den Demodulator: blau = aktiv, grün = Vorschlag. Ein Klick schaltet um
+  und merkt sich den Demodulator für diese Frequenz; er kommt wieder, sobald du oder der Scanner
+  dorthin abstimmen, und beim Verlassen der vorherige. Die Activity-Liste des Scanners zeigt ihn.
 
 ### TETRA-Decoder (Modul „TETRA Demodulator“)
 - Eingebaut aus [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator)
@@ -130,6 +136,8 @@ open SDR++.app
 - Offset Tuning erscheint nur bei E4000-Tunern; Invert IQ ist beim RTL-SDR ausgeblendet.
 - Kurze Erklärungen unter den Optionen. **Display → Show Hints** schaltet sie ein oder aus,
   **Hint Language** wählt English oder Deutsch.
+- **Letzter Zustand beim Neustart**: Frequenz, VFO, Zoom und ob die Quelle lief, kommen wieder –
+  auch wenn der Scanner oder ein Plugin abgestimmt hat.
 - Standard-Aufnahmeordner unter macOS: `~/Music/sdr++/recordings`.
 - Ausgeblendet oder entfernt: Rigctl Server (standardmäßig aus), die Quellen SpyServer, RFspace und
   Hermes, Entwickler-Testeinträge im Debug-Menü.

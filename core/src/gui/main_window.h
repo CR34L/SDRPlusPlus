@@ -7,6 +7,7 @@
 #include <string>
 #include <utils/event.h>
 #include <mutex>
+#include <chrono>
 #include <gui/tuner.h>
 
 #define WINDOW_FLAGS ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoBackground
@@ -48,6 +49,15 @@ private:
     float fftMin = -70.0;
     float fftMax = 0.0;
     float bw = 8000000;
+
+    // CR34L: last state across restarts
+    void restoreSession(ImGui::WaterfallVFO* vfo);
+    void saveSession(ImGui::WaterfallVFO* vfo);
+    bool sessionRestored = false;
+    int sessionFrames = 0;
+    std::chrono::steady_clock::time_point lastSessionSave;
+    double savedCenter = 0, savedOffset = 0, savedViewOffset = 0;
+    float savedZoom = -1;
     bool playing = false;
     bool showCredits = false;
     std::string audioStreamName = "";
