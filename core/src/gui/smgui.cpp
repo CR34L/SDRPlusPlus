@@ -476,9 +476,11 @@ namespace SmGui {
 
     void Hint(const char* text) {
         if (serverMode) { return; }
+        ImGui::PushFont(style::smallFont);
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
         ImGui::TextWrapped("%s", text);
         ImGui::PopStyleColor();
+        ImGui::PopFont();
     }
 
     void BeginDisabled() {
