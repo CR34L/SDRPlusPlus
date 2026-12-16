@@ -3,6 +3,7 @@
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <gui/smgui.h>
+#include <gui/main_window.h>
 #include <signal_path/signal_path.h>
 #include <config.h>
 #include <core.h>
@@ -192,7 +193,12 @@ private:
                 _this->startList();
             }
             if (_this->activity.empty()) { ImGui::EndDisabled(); }
-            ImGui::TextUnformatted("Status: Idle");
+            if (!_this->statusMsg.empty()) {
+                ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", _this->statusMsg.c_str());
+            }
+            else {
+                ImGui::TextUnformatted("Status: Idle");
+            }
         }
         else {
             if (ImGui::Button("Stop##scanner_start", ImVec2(menuWidth, 0))) {
@@ -318,6 +324,7 @@ private:
     void startList() {
         if (running || activity.empty()) { return; }
         if (workerThread.joinable()) { workerThread.join(); }
+        if (!ensureSource()) { return; }
         if (bandId > 0 && bandId <= BAND_COUNT) { setRadioMode(BANDS[bandId - 1]); }
         listFreqs.clear();
         for (const auto& a : activity) { listFreqs.push_back(a.freq); }
@@ -355,9 +362,21 @@ private:
         return 0;
     }
 
+    // scanning needs a running source: start it (like the play button), else refuse
+    bool ensureSource() {
+        if (!gui::mainWindow.isPlaying()) { gui::mainWindow.setPlayState(true); }
+        if (!gui::mainWindow.isPlaying()) {
+            statusMsg = "No source running - select a device under Source";
+            return false;
+        }
+        statusMsg.clear();
+        return true;
+    }
+
     void start() {
         if (running) { return; }
         if (workerThread.joinable()) { workerThread.join(); }
+        if (!ensureSource()) { return; }
         // scan the band shown now; outside the known bands keep the selection
         int shown = bandOfDisplay();
         if (shown) {
@@ -457,6 +476,12 @@ private:
 
                 // Enforce tuning
                 if (gui::waterfall.selectedVFO.empty()) {
+                    running = false;
+                    break;
+                }
+                // source stopped (play button): nothing to scan any more
+                if (!gui::mainWindow.isPlaying()) {
+                    statusMsg = "Stopped: the source was stopped";
                     running = false;
                     break;
                 }
@@ -673,7 +698,8 @@ private:
     bool tuning = false;
     bool scanUp = true;
     bool reverseLock = false;
-    bool autoLevelPending = false;  // set the level from the noise at the next FFT
+    bool autoLevelPending = false;
+    std::string statusMsg;          // why the scan did not start / ended  // set the level from the noise at the next FFT
     bool listMode = false;          // scanning the activity list instead of the band
     std::vector<double> listFreqs;  // snapshot of the list being scanned, sorted
     int listIdx = 0;
