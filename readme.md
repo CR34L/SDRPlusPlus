@@ -48,6 +48,16 @@
   Meteor LRPT, radiosondes, wireless M-Bus, ADS-B, ISM remotes and more. It needs about 12 dB
   above the noise. Hover the result for the raw features. Rules of thumb: it narrows a signal
   down, it doesn't decode it.
+- **Burst recorder**: keeps the last seconds of the whole received band in memory and cuts out
+  every signal that appears anywhere, with its beginning, without tuning first. Each capture is
+  classified, saved as cf32 (signal at 0 Hz, rate in the file name) and run through
+  [rtl_433](https://github.com/merbanan/rtl_433) if installed (`brew install rtl_433`): 250+
+  device protocols (weather sensors, remotes, meters...) are decoded, unknown ones get a pulse
+  analysis with bit codes. The "Captures" window lists them; per capture: decoded values,
+  modulation, bits, amplitude and frequency over time, rtl_433's pulse analysis, tune here,
+  ignore, show file. Triangles in the spectrum mark recent captures. Trigger (dB above the
+  noise of each frequency) and merge distance are adjustable; carriers that stay on are
+  recorded once and then fade into the noise estimate.
 
 ### TETRA decoder (module "TETRA Demodulator")
 - Built in from [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator) by
@@ -129,6 +139,17 @@ open SDR++.app
   FLEX, AIS, ACARS, VDL2, GSM, DAB, DVB-T, LTE, LoRa, Meteor LRPT, Radiosonden, Wireless M-Bus,
   ADS-B, ISM-Fernbedienungen u. a. Braucht etwa 12 dB über dem Rauschen. Mit der Maus über dem
   Ergebnis erscheinen die Rohwerte. Faustregeln: es grenzt ein Signal ein, es dekodiert nichts.
+- **Burst-Recorder**: hält die letzten Sekunden des ganzen Empfangsbandes im Speicher und schneidet
+  jedes Signal, das irgendwo auftaucht, samt Anfang heraus, ohne vorher abzustimmen. Jeder
+  Mitschnitt wird eingeordnet, als cf32 gespeichert (Signal bei 0 Hz, Rate im Dateinamen) und,
+  falls installiert (`brew install rtl_433`), durch [rtl_433](https://github.com/merbanan/rtl_433)
+  geschickt: über 250 Geräteprotokolle (Wettersensoren, Fernbedienungen, Zähler …) werden
+  dekodiert, unbekannte bekommen eine Pulsanalyse mit Bitfolgen. Das Fenster „Captures“ listet
+  alles; je Mitschnitt: dekodierte Werte, Modulation, Bits, Amplitude und Frequenz über die Zeit,
+  Pulsanalyse von rtl_433, hierhin abstimmen, ignorieren, Datei zeigen. Dreiecke im Spektrum
+  markieren die letzten Mitschnitte. Trigger (dB über dem Rauschen der jeweiligen Frequenz) und
+  Zusammenfass-Abstand sind einstellbar; Dauerträger werden einmal aufgenommen und verschwinden
+  dann im Rauschschätzer.
 
 ### TETRA-Decoder (Modul „TETRA Demodulator“)
 - Eingebaut aus [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator)

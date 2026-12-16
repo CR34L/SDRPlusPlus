@@ -20,6 +20,10 @@
 #include <fstream>
 #include <cstdlib>
 #include "signal_analysis_interface.h"
+#include "burst_capture.h"
+#include <gui/tuner.h>
+#include <filesystem>
+#include <atomic>
 
 SDRPP_MOD_INFO{
     /* Name:            */ "signal_analysis",
@@ -46,6 +50,18 @@ public:
         loadConfig();
         gui::menu.registerEntry(name, menuHandler, this, NULL);
         core::modComManager.registerInterface("signal_analysis", name, moduleInterfaceHandler, this);
+        // burst recorder
+        burst.dir = core::args["root"].s() + "/captures";
+        std::error_code ec;
+        std::filesystem::create_directories(burst.dir, ec);
+        burst.rtl433 = findRtl433();
+        burst.centerFreq = []() { return gui::waterfall.getCenterFrequency(); };
+        burst.setIgnore(ignoreList);
+        burst.start();
+        wfHandler.ctx = this;
+        wfHandler.handler = drawCaptures;
+        gui::waterfall.onFFTRedraw.bindHandler(&wfHandler);
+
         // wideband IQ for the digital analysis
         iqSink.init(&iqStream, iqHandler, this);
         iqSink.start();
@@ -60,6 +76,8 @@ public:
         if (workerThread.joinable()) { workerThread.join(); }
         sigpath::iqFrontEnd.unbindIQStream(&iqStream);
         iqSink.stop();
+        gui::waterfall.onFFTRedraw.unbindHandler(&wfHandler);
+        burst.stop();
         core::modComManager.unregisterInterface(name);
         gui::menu.removeEntry(name);
     }
@@ -86,6 +104,7 @@ private:
         if (_this->radioVfo(vfo)) { core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_MODE, NULL, &curMode); }
         if (f == 0 || !gui::mainWindow.isPlaying()) {
             ImGui::TextDisabled("Start the source to analyse signals");
+            _this->drawCaptureMenu();
             return;
         }
 
@@ -209,6 +228,7 @@ private:
         ImGui::TextDisabled("%d frequencies remembered", (int)_this->modeMem.size());
         SmGui::Hint("Green = what the signal looks like, blue = demodulator in use. A click switches and remembers it for this frequency; it comes back whenever you or the scanner tune there.\n"
                     "Grün = wonach das Signal aussieht, blau = aktiver Demodulator. Ein Klick schaltet um und merkt es sich für diese Frequenz; es kommt wieder, sobald du oder der Scanner dorthin abstimmen.");
+        _this->drawCaptureMenu();
     }
 
     static void moduleInterfaceHandler(int code, void* in, void* out, void* ctx) {
@@ -252,6 +272,244 @@ private:
         saveConfig();
     }
 
+    // ---- burst recorder: menu part ----
+    void drawCaptureMenu() {
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::TextUnformatted("Burst recorder");
+        bool on = burst.settings.on;
+        if (ImGui::Checkbox(("Record every burst in the band##sigana_cap_on_" + name).c_str(), &on)) {
+            burst.settings.on = on;
+            if (on) { showCaptures = true; }
+            saveConfig();
+        }
+        if (ImGui::Checkbox(("Show captures window##sigana_cap_win_" + name).c_str(), &showCaptures)) { saveConfig(); }
+        if (burst.settings.on) {
+            ImGui::TextDisabled("%d captures, %d on air, %d in work", burst.count(), burst.active(), burst.pending());
+        }
+        SmGui::Hint("Keeps the last seconds of the whole band in memory. Every signal that appears anywhere is cut out with its beginning, so nothing has to be tuned first, then analysed and run through rtl_433 (250+ device protocols, pulse analysis of unknown ones). The captures window lists them for a closer look.\n"
+                    "Hält die letzten Sekunden des ganzen Bandes im Speicher. Jedes Signal, das irgendwo auftaucht, wird samt Anfang herausgeschnitten, ohne vorher abstimmen zu müssen, analysiert und durch rtl_433 geschickt (über 250 Geräteprotokolle, Pulsanalyse unbekannter). Im Fenster \"Captures\" lässt es sich in Ruhe auseinandernehmen.");
+    }
+
+    // ---- burst recorder: window and marks in the spectrum ----
+    static void drawCaptures(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
+        SignalAnalysisModule* _this = (SignalAnalysisModule*)ctx;
+        _this->drawMarks(args);
+        if (_this->showCaptures) { _this->drawCaptureWindow(); }
+    }
+
+    // a small triangle on top of the spectrum for each capture of the last 30 s
+    void drawMarks(const ImGui::WaterFall::FFTRedrawArgs& args) {
+        if (!burst.settings.on) { return; }
+        const auto now = std::chrono::steady_clock::now();
+        burst.withList([&](std::deque<burst_capture::Capture>& list) {
+            for (auto& c : list) {
+                const double age = std::chrono::duration<double>(now - c.seen).count();
+                if (age > 30) { break; }
+                if (c.freq < args.lowFreq || c.freq > args.highFreq) { continue; }
+                const float x = args.min.x + (float)((c.freq - args.lowFreq) * args.freqToPixelRatio);
+                const float y = args.min.y + 2;
+                const int alpha = (int)(255 * std::max(0.3, 1.0 - age / 30.0));
+                const ImU32 col = !c.decoded.empty() ? IM_COL32(80, 220, 100, alpha) : c.dig.digital ? IM_COL32(90, 190, 255, alpha) : IM_COL32(255, 210, 80, alpha);
+                args.window->DrawList->AddTriangleFilled(ImVec2(x - 5, y), ImVec2(x + 5, y), ImVec2(x, y + 8), col);
+                if (c.id == selCapture) { args.window->DrawList->AddTriangle(ImVec2(x - 7, y - 1), ImVec2(x + 7, y - 1), ImVec2(x, y + 10), IM_COL32(255, 255, 255, 255), 1.5f); }
+            }
+        });
+    }
+
+    void drawCaptureWindow() {
+        ImGui::SetNextWindowSize(ImVec2(720, 640), ImGuiCond_FirstUseEver);
+        bool open = true;
+        if (!ImGui::Begin(("Captures##sigana_captures_" + name).c_str(), &open)) {
+            ImGui::End();
+            if (!open) { showCaptures = false; saveConfig(); }
+            return;
+        }
+        // controls
+        bool on = burst.settings.on;
+        if (ImGui::Checkbox("Record##sigana_cap_rec", &on)) {
+            burst.settings.on = on;
+            saveConfig();
+        }
+        ImGui::SameLine();
+        float trig = burst.settings.trigger;
+        ImGui::SetNextItemWidth(140);
+        if (ImGui::SliderFloat("Trigger##sigana_cap_trig", &trig, 6.0f, 40.0f, "%.0f dB")) {
+            burst.settings.trigger = trig;
+            saveConfig();
+        }
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("How far above the noise of its frequency a signal must rise to be recorded.\nWie weit ein Signal über das Rauschen seiner Frequenz steigen muss, um aufgenommen zu werden."); }
+        ImGui::SameLine();
+        float merge = burst.settings.mergeHz / 1000.0f;
+        ImGui::SetNextItemWidth(120);
+        if (ImGui::SliderFloat("Merge##sigana_cap_merge", &merge, 0.0f, 100.0f, "%.0f kHz")) {
+            burst.settings.mergeHz = merge * 1000.0f;
+            saveConfig();
+        }
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Parts closer than this are one signal (FSK tones, keying splatter). Lower it for narrow channels side by side.\nTeile, die näher beieinander liegen, gelten als ein Signal (FSK-Töne, Tastspritzer). Für enge Nachbarkanäle verkleinern."); }
+        ImGui::SameLine();
+        if (ImGui::Button("Clear##sigana_cap_clear")) {
+            burst.clear();
+            selCapture = 0;
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("%d | on air %d | in work %d", burst.count(), burst.active(), burst.pending());
+        if (burst.rtl433.empty()) {
+            ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "rtl_433 not found - install it for device decoding: brew install rtl_433");
+        }
+        else {
+            bool use = burst.settings.useRtl433;
+            if (ImGui::Checkbox("Decode with rtl_433##sigana_cap_rtl", &use)) {
+                burst.settings.useRtl433 = use;
+                saveConfig();
+            }
+        }
+        if (!ignoreList.empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(("Ignored: " + std::to_string(ignoreList.size()) + " (reset)##sigana_cap_ign").c_str())) {
+                ignoreList.clear();
+                burst.setIgnore(ignoreList);
+                saveConfig();
+            }
+        }
+        if (!gui::mainWindow.isPlaying()) { ImGui::TextDisabled("Start the source to record."); }
+
+        // list
+        burst_capture::Capture sel;
+        bool haveSel = false;
+        const float listH = std::max(120.0f, ImGui::GetContentRegionAvail().y * 0.38f);
+        if (ImGui::BeginTable("##sigana_cap_table", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable, ImVec2(0, listH))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 90);
+            ImGui::TableSetupColumn("MHz", ImGuiTableColumnFlags_WidthFixed, 80);
+            ImGui::TableSetupColumn("ms", ImGuiTableColumnFlags_WidthFixed, 50);
+            ImGui::TableSetupColumn("kHz", ImGuiTableColumnFlags_WidthFixed, 50);
+            ImGui::TableSetupColumn("dB", ImGuiTableColumnFlags_WidthFixed, 32);
+            ImGui::TableSetupColumn("What", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableHeadersRow();
+            burst.withList([&](std::deque<burst_capture::Capture>& list) {
+                for (auto& c : list) {
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    const bool isSel = c.id == selCapture;
+                    if (ImGui::Selectable((c.time + "##cap" + std::to_string(c.id)).c_str(), isSel, ImGuiSelectableFlags_SpanAllColumns)) { selCapture = c.id; }
+                    if (isSel) {
+                        sel = c;
+                        haveSel = true;
+                    }
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::Text("%.4f", c.freq / 1e6);
+                    ImGui::TableSetColumnIndex(2);
+                    ImGui::Text("%.0f", c.duration * 1000);
+                    ImGui::TableSetColumnIndex(3);
+                    ImGui::Text("%.1f", c.width / 1000);
+                    ImGui::TableSetColumnIndex(4);
+                    ImGui::Text("%.0f", c.snr);
+                    ImGui::TableSetColumnIndex(5);
+                    const ImVec4 col = !c.decoded.empty() ? ImVec4(0.4f, 0.9f, 0.45f, 1) : c.dig.digital ? ImVec4(0.4f, 0.8f, 1.0f, 1) : ImVec4(0.75f, 0.75f, 0.75f, 1);
+                    ImGui::TextColored(col, "%s%s", c.continuous ? "[continuous] " : "", c.summary.c_str());
+                }
+            });
+            ImGui::EndTable();
+        }
+
+        // details of the selected capture
+        if (haveSel) {
+            ImGui::Separator();
+            ImGui::Text("#%d  %s  %.4f MHz  %.0f ms  %.1f kHz  %.0f dB%s", sel.id, sel.time.c_str(), sel.freq / 1e6, sel.duration * 1000, sel.width / 1000, sel.snr, sel.continuous ? "  (continuous, first seconds)" : "");
+            if (ImGui::Button("Tune here##sigana_cap_tune") && !gui::waterfall.selectedVFO.empty()) { tuner::normalTuning(gui::waterfall.selectedVFO, sel.freq); }
+            ImGui::SameLine();
+            if (ImGui::Button("Ignore this frequency##sigana_cap_ignore")) {
+                ignoreList.push_back(sel.freq);
+                burst.setIgnore(ignoreList);
+                saveConfig();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Show file##sigana_cap_file")) {
+#ifdef __APPLE__
+                std::string cmd = "open -R \"" + sel.file + "\"";
+#else
+                std::string cmd = "xdg-open \"" + burst.dir + "\"";
+#endif
+                system(cmd.c_str());
+            }
+            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("cf32 IQ, signal at 0 Hz, rate in the file name. Opens in Universal Radio Hacker, inspectrum, rtl_433 -r.\ncf32-IQ, Signal bei 0 Hz, Rate im Dateinamen. Lässt sich in Universal Radio Hacker, inspectrum, rtl_433 -r öffnen."); }
+            if (!sel.pdv.empty()) {
+                ImGui::SameLine();
+                if (ImGui::Button("Pulse viewer (web)##sigana_cap_pdv")) {
+#ifdef __APPLE__
+                    std::string cmd = "open '" + sel.pdv + "'";
+#else
+                    std::string cmd = "xdg-open '" + sel.pdv + "'";
+#endif
+                    system(cmd.c_str());
+                }
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Opens the pulses in the triq.org pulse viewer (sends them to that site).\nÖffnet die Pulse im Pulse-Viewer von triq.org (schickt sie an diese Seite)."); }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Delete##sigana_cap_del")) {
+                burst.erase(sel.id);
+                selCapture = 0;
+            }
+
+            ImGui::BeginChild("##sigana_cap_detail", ImVec2(0, 0), false);
+            if (!sel.decoded.empty()) {
+                ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.45f, 1), "Decoded (rtl_433):");
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextUnformatted(sel.decoded.c_str());
+                ImGui::PopTextWrapPos();
+            }
+            if (sel.dig.valid) {
+                if (sel.dig.digital) {
+                    ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1), "Modulation: %s%s", sel.dig.modulation.c_str(),
+                                       sel.dig.symbolRate > 0 ? (", " + std::to_string((int)sel.dig.symbolRate) + " Bd").c_str() : "");
+                    if (sel.dig.deviation > 0 && sel.dig.modulation.find("FSK") != std::string::npos) {
+                        ImGui::SameLine();
+                        ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1), ", +-%.1f kHz", sel.dig.deviation / 1000.0);
+                    }
+                    if (!sel.dig.systems.empty()) {
+                        ImGui::PushTextWrapPos(0);
+                        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1), "Likely: %s", sel.dig.systems.c_str());
+                        ImGui::PopTextWrapPos();
+                    }
+                }
+                else { ImGui::TextDisabled("Modulation: no digital pattern found"); }
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", sel.dig.details.c_str()); }
+            }
+            if (!sel.guess.empty()) { ImGui::Text("rtl_433: %s", sel.guess.c_str()); }
+            if (!sel.bits.empty()) {
+                ImGui::TextUnformatted("Bits:");
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Copy##sigana_cap_copybits")) { ImGui::SetClipboardText(sel.bits.c_str()); }
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextColored(ImVec4(0.9f, 0.9f, 0.6f, 1), "%s", sel.bits.c_str());
+                ImGui::PopTextWrapPos();
+            }
+            const float pw = ImGui::GetContentRegionAvail().x;
+            if (!sel.envPlot.empty()) {
+                ImGui::TextDisabled("Amplitude over time");
+                ImGui::PlotLines("##sigana_cap_env", sel.envPlot.data(), (int)sel.envPlot.size(), 0, NULL, 0.0f, FLT_MAX, ImVec2(pw, 70));
+                ImGui::TextDisabled("Frequency over time (kHz from the centre, where the signal is on)");
+                float fmin = 0, fmax = 0;
+                for (float v : sel.freqPlot) { fmin = std::min(fmin, v); fmax = std::max(fmax, v); }
+                const float pad = std::max(1.0f, (fmax - fmin) * 0.1f);
+                ImGui::PlotLines("##sigana_cap_frq", sel.freqPlot.data(), (int)sel.freqPlot.size(), 0, NULL, fmin - pad, fmax + pad, ImVec2(pw, 70));
+            }
+            if (!sel.analysis.empty() && ImGui::CollapsingHeader("Pulse analysis (rtl_433)##sigana_cap_ana")) {
+                ImGui::InputTextMultiline("##sigana_cap_anatext", (char*)sel.analysis.c_str(), sel.analysis.size() + 1, ImVec2(pw, 260), ImGuiInputTextFlags_ReadOnly);
+            }
+            ImGui::EndChild();
+        }
+        else {
+            ImGui::TextDisabled("Select a capture to take it apart.");
+        }
+        ImGui::End();
+        if (!open) {
+            showCaptures = false;
+            saveConfig();
+        }
+    }
+
     void forget(double f) {
         for (auto it = modeMem.begin(); it != modeMem.end();) {
             if (fabs(it->first * 100.0 - f) <= MATCH_TOL) { it = modeMem.erase(it); } else { ++it; }
@@ -262,6 +520,7 @@ private:
     // ---- digital analysis: channelizer on the wideband IQ (DSP thread) ----
     static void iqHandler(dsp::complex_t* data, int count, void* ctx) {
         SignalAnalysisModule* _this = (SignalAnalysisModule*)ctx;
+        _this->burst.push((const std::complex<float>*)data, count, _this->iqFs);
         std::lock_guard<std::mutex> lck(_this->capMtx);
         if (!_this->capArmed || _this->capReady) { return; }
         Chan& c = _this->chan;
@@ -386,6 +645,7 @@ private:
     void worker() {
         while (run) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            iqFs = sigpath::iqFrontEnd.getEffectiveSamplerate();
             std::string vfo;
             if (!enabled || !gui::mainWindow.isPlaying() || !radioVfo(vfo)) { continue; }
             const double f = vfoFreq();
@@ -426,8 +686,26 @@ private:
         }
     }
 
+    static std::string findRtl433() {
+        for (const char* p : { "/opt/homebrew/bin/rtl_433", "/usr/local/bin/rtl_433", "/usr/bin/rtl_433" }) {
+            if (std::filesystem::exists(p)) { return p; }
+        }
+        return "";
+    }
+
     void loadConfig() {
         config.acquire();
+        if (config.conf.contains(name)) {
+            auto& c = config.conf[name];
+            if (c.contains("captureOn")) { burst.settings.on = (bool)c["captureOn"]; }
+            if (c.contains("captureTrigger")) { burst.settings.trigger = (float)c["captureTrigger"]; }
+            if (c.contains("captureMerge")) { burst.settings.mergeHz = (float)c["captureMerge"]; }
+            if (c.contains("captureWindow")) { showCaptures = c["captureWindow"]; }
+            if (c.contains("captureRtl433")) { burst.settings.useRtl433 = (bool)c["captureRtl433"]; }
+            if (c.contains("captureIgnore")) {
+                for (auto& f : c["captureIgnore"]) { ignoreList.push_back(f); }
+            }
+        }
         if (config.conf.contains(name) && config.conf[name].contains("modes")) {
             for (auto& e : config.conf[name]["modes"]) {
                 if (e.is_array() && e.size() == 2) { modeMem[(long long)e[0]] = std::clamp<int>(e[1], 0, 7); }
@@ -441,6 +719,12 @@ private:
         json jm = json::array();
         for (auto& [k, md] : modeMem) { jm.push_back({ k, md }); }
         config.conf[name]["modes"] = jm;
+        config.conf[name]["captureOn"] = (bool)burst.settings.on;
+        config.conf[name]["captureTrigger"] = (float)burst.settings.trigger;
+        config.conf[name]["captureMerge"] = (float)burst.settings.mergeHz;
+        config.conf[name]["captureWindow"] = showCaptures;
+        config.conf[name]["captureRtl433"] = (bool)burst.settings.useRtl433;
+        config.conf[name]["captureIgnore"] = ignoreList;
         config.release(true);
     }
 
@@ -472,6 +756,14 @@ private:
     bool capArmed = false, capReady = false;
     digital_analyzer::Result dig;
     std::chrono::steady_clock::time_point lastDigital;
+
+    // burst recorder
+    burst_capture::Engine burst;
+    std::atomic<double> iqFs{ 0 };
+    bool showCaptures = false;
+    int selCapture = 0;
+    std::vector<double> ignoreList;
+    EventHandler<ImGui::WaterFall::FFTRedrawArgs> wfHandler;
 
     bool overrideActive = false;  // a remembered demodulator is switched on
     int savedMode = -1;           // the one before it

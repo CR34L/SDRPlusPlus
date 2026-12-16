@@ -208,7 +208,7 @@ namespace digital_analyzer {
     inline Result analyze(const std::vector<cf>& x, double fs, double bw, double f) {
         Result r;
         const int n = (int)x.size();
-        if (n < 4096 || bw <= 0) { return r; }
+        if (n < 1024 || bw <= 0) { return r; }
         r.valid = true;
 
         // envelope
