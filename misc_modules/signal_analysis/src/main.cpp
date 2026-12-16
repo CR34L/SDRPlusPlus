@@ -155,29 +155,32 @@ private:
             answer = pending ? "Analysing..." : "Unclear";
             sub = r.text;
         }
-        ImGui::SetWindowFontScale(1.5f);
-        ImGui::PushTextWrapPos(0);
-        ImGui::TextColored(r.signal ? answerCol : ImVec4(0.6f, 0.6f, 0.6f, 1), "%s", answer.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::SetWindowFontScale(1.0f);
-        if (!sub.empty()) {
-            ImGui::PushTextWrapPos(0);
-            ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1), "%s", sub.c_str());
-            ImGui::PopTextWrapPos();
-        }
+        // fixed height, so the menu below doesn't jump when the text changes;
+        // what doesn't fit is in the tooltip
+        std::string full = answer + (sub.empty() ? "" : "\n" + sub);
+        std::string also;
         if (d.valid && d.digital) {
             size_t comma = d.systems.find(", ");
-            if (comma != std::string::npos) {
-                ImGui::PushTextWrapPos(0);
-                ImGui::TextDisabled("Also possible: %s", d.systems.substr(comma + 2).c_str());
-                ImGui::PopTextWrapPos();
-            }
-            else if (d.systems.empty()) {
-                ImGui::TextDisabled("No known system with this modulation and rate");
-            }
+            if (comma != std::string::npos) { also = "Also possible: " + d.systems.substr(comma + 2); }
+            else if (d.systems.empty()) { also = "No known system with this modulation and rate"; }
+            full += "\n" + (also.empty() ? std::string() : also + "\n") + "Analog demodulators won't make it readable; use a decoder.";
+        }
+        if (d.valid) { full += "\n\n" + d.details; }
+        const float lh = ImGui::GetTextLineHeightWithSpacing();
+        const float boxH = lh * 1.5f + lh * 5.0f + ImGui::GetStyle().WindowPadding.y;
+        ImGui::BeginChild(("##sigana_answer_" + _this->name).c_str(), ImVec2(0, boxH), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::SetWindowFontScale(1.5f);
+        ImGui::TextColored(r.signal ? answerCol : ImVec4(0.6f, 0.6f, 0.6f, 1), "%s", answer.c_str());
+        ImGui::SetWindowFontScale(1.0f);
+        ImGui::PushTextWrapPos(0);
+        if (!sub.empty()) { ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1), "%s", sub.c_str()); }
+        if (d.valid && d.digital) {
+            if (!also.empty()) { ImGui::TextDisabled("%s", also.c_str()); }
             ImGui::TextDisabled("Analog demodulators won't make it readable; use a decoder.");
         }
-        if (d.valid && ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", d.details.c_str()); }
+        ImGui::PopTextWrapPos();
+        ImGui::EndChild();
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", full.c_str()); }
         ImGui::Spacing();
 
         // quick select: demodulator in use blue, suggestion green
@@ -225,6 +228,7 @@ private:
                 _this->forget(f);
             }
         }
+        else { ImGui::TextDisabled("Nothing saved for this frequency"); }  // keeps the height
         ImGui::TextDisabled("%d frequencies remembered", (int)_this->modeMem.size());
         SmGui::Hint("Green = what the signal looks like, blue = demodulator in use. A click switches and remembers it for this frequency; it comes back whenever you or the scanner tune there.\n"
                     "Grün = wonach das Signal aussieht, blau = aktiver Demodulator. Ein Klick schaltet um und merkt es sich für diese Frequenz; es kommt wieder, sobald du oder der Scanner dorthin abstimmen.");

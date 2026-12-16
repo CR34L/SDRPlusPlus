@@ -44,6 +44,8 @@ namespace burst_capture {
         std::string bits;          // bit codes found by rtl_433
         std::string guess;         // rtl_433's guess of the modulation
         std::string pdv;           // link to the pulse viewer at triq.org
+        std::string kind;          // plain description when nothing else fits
+        float inbandSnr = 0;       // dB, signal band against the rest of the capture
         std::vector<float> envPlot;   // amplitude over time
         std::vector<float> freqPlot;  // instantaneous frequency (kHz) over time
     };
@@ -510,6 +512,52 @@ namespace burst_capture {
             return out;
         }
 
+    public:
+        // low-pass to the signal width and decimate to about 3x it (at least 8 kHz)
+        static std::vector<cf> narrow(const std::vector<cf>& in, double fsIn, double width, double& fsOut) {
+            const double target = std::max(3.0 * width, 8000.0);
+            const int D = std::max(1, (int)(fsIn / target));
+            fsOut = fsIn / D;
+            const double cut = std::min(0.45 * fsOut, std::max(width * 0.75, 500.0)) / fsIn;
+            const int nt = std::min(8 * D + 1, 801) | 1;
+            std::vector<float> taps(nt);
+            double sum = 0;
+            for (int k = 0; k < nt; k++) {
+                const double m = k - (nt - 1) / 2.0;
+                const double sv = m == 0 ? 2 * cut : sin(2 * M_PI * cut * m) / (M_PI * m);
+                const double w = 0.42 - 0.5 * cos(2 * M_PI * k / (nt - 1)) + 0.08 * cos(4 * M_PI * k / (nt - 1));
+                taps[k] = (float)(sv * w);
+                sum += taps[k];
+            }
+            for (auto& t : taps) { t = (float)(t / sum); }
+            std::vector<cf> out;
+            for (size_t i = nt; i < in.size(); i += D) {
+                cf acc(0, 0);
+                for (int k = 0; k < nt; k++) { acc += in[i - k] * taps[k]; }
+                out.push_back(acc);
+            }
+            return out;
+        }
+
+        // mean power density inside +-width/2 against the median density outside, dB
+        static float inbandSnr(const std::vector<cf>& x, double fs, double width) {
+            if (x.size() < 256) { return 0; }
+            std::vector<float> s;
+            const double res = digital_analyzer::spectrumDb(x, fs, s);
+            const int n = (int)s.size(), c = n / 2;
+            const int hw = std::max(1, (int)(width / 2 / res));
+            double in = 0;
+            int cnt = 0;
+            std::vector<float> out;
+            for (int i = 0; i < n; i++) {
+                if (abs(i - c) <= hw) { in += pow(10.0, s[i] / 10.0); cnt++; }
+                else if (abs(i - c) > hw * 2) { out.push_back(s[i]); }
+            }
+            if (!cnt || out.empty()) { return 0; }
+            return (float)(10 * log10(in / cnt) - digital_analyzer::median(out));
+        }
+
+    private:
         Capture process(Job& j) {
             Capture c;
             c.seen = std::chrono::steady_clock::now();
@@ -576,10 +624,16 @@ namespace burst_capture {
                 }
             }
 
-            // modulation of the active part
-            if (b > a + 1024) {
+            // modulation of the active part, filtered down to the signal itself (the
+            // capture is wide for rtl_433; a narrow signal would drown in its noise)
+            if (b > a + 256) {
                 std::vector<cf> act(x.begin() + a, x.begin() + b);
-                c.dig = digital_analyzer::analyze(act, c.fs, c.width, c.freq);
+                double fsN = c.fs;
+                if (c.width * 3 < c.fs / 2) { act = narrow(act, c.fs, c.width, fsN); }
+                c.inbandSnr = inbandSnr(act, fsN, c.width);
+                if (c.inbandSnr >= 10 && act.size() >= 1024) { c.dig = digital_analyzer::analyze(act, fsN, c.width, c.freq); }
+                if (!c.dig.digital && c.width < 3000 && c.inbandSnr >= 10) { c.kind = "Carrier / CW blip"; }
+                else if (c.inbandSnr < 10) { c.kind = "Too weak to classify"; }
             }
 
             // file, named so that rtl_433 knows frequency, rate and format
@@ -606,6 +660,7 @@ namespace burst_capture {
                     if (!c.dig.systems.empty()) { c.summary += " - " + c.dig.systems.substr(0, c.dig.systems.find(", ")) + "?"; }
                 }
                 else if (!c.guess.empty()) { c.summary = c.guess; }
+                else if (!c.kind.empty()) { c.summary = c.kind; }
                 else { c.summary = c.continuous ? "continuous signal" : "unknown"; }
             }
             return c;
