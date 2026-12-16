@@ -30,6 +30,9 @@ namespace dsp::noise_reduction {
             _level = level;
         }
 
+        // last measured mean power of the passband, dB (for a "set squelch here" button)
+        float getLevel() { return _measured; }
+
         inline int process(int count, const complex_t* in, complex_t* out) {
             // Compute the amplitude of each sample
             volk_32fc_magnitude_32f(normBuffer, (lv_32fc_t*)in, count);
@@ -39,6 +42,7 @@ namespace dsp::noise_reduction {
             volk_32f_accumulator_s32f(&sum, normBuffer, count);
             sum /= (float)count;
 
+            _measured = 10.0f * log10f(sum);
             if (10.0f * log10f(sum) >= _level) {
                 memcpy(out, in, count * sizeof(complex_t));
             }
@@ -61,6 +65,7 @@ namespace dsp::noise_reduction {
     private:
         float* normBuffer;
         float _level = -50.0f;
+        float _measured = -150.0f;
                 
     };
 }

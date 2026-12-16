@@ -263,13 +263,26 @@ private:
                 _this->setSquelchMode(_this->squelchModes[_this->squelchModeId]);
             }
             switch (_this->squelchModes[_this->squelchModeId]) {
-            case SQUELCH_MODE_POWER:
+            case SQUELCH_MODE_POWER: {
                 ImGui::LeftLabel("Squelch Level");
-                ImGui::FillWidth();
+                // "Set" button right after the slider: take the current signal level as
+                // the squelch threshold (a hair below it, so the present signal passes
+                // and weaker noise is muted)
+                float btnW = ImGui::CalcTextSize("Set").x + ImGui::GetStyle().FramePadding.x * 2.0f;
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - btnW - ImGui::GetStyle().ItemSpacing.x);
                 if (ImGui::SliderFloat(("##_radio_sqelch_lvl_" + _this->name).c_str(), &_this->squelchLevel, _this->MIN_SQUELCH, _this->MAX_SQUELCH, "%.3fdB")) {
                     _this->setSquelchLevel(_this->squelchLevel);
                 }
+                ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
+                if (ImGui::Button(("Set##_radio_sqelch_set_" + _this->name).c_str())) {
+                    _this->setSquelchLevel(_this->powerSquelch.getLevel() - 2.0f);
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Set the squelch to the level right now (2 dB below it).\n"
+                                      "Setzt die Rauschsperre auf den aktuellen Pegel (2 dB darunter).");
+                }
                 break;
+            }
 
             case SQUELCH_MODE_CTCSS_MUTE:
                 if (_this->squelchModes[_this->squelchModeId] == SQUELCH_MODE_CTCSS_MUTE) {
