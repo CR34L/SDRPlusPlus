@@ -333,7 +333,14 @@ private:
     }
 
     void drawCaptureWindow() {
-        ImGui::SetNextWindowSize(ImVec2(720, 640), ImGuiCond_FirstUseEver);
+        // docked to the right edge of the main window, full height, each time it opens
+        // (it can still be moved afterwards)
+        {
+            const ImGuiViewport* vp = ImGui::GetMainViewport();
+            const float w = std::min(720.0f, vp->WorkSize.x * 0.4f);
+            ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - w, vp->WorkPos.y), ImGuiCond_Appearing);
+            ImGui::SetNextWindowSize(ImVec2(w, vp->WorkSize.y), ImGuiCond_Appearing);
+        }
         bool open = true;
         if (!ImGui::Begin(("Captures##sigana_captures_" + name).c_str(), &open)) {
             ImGui::End();
