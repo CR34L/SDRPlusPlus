@@ -132,9 +132,7 @@ private:
             _this->applyBand();
             _this->saveConfig();
             // show the chosen band, so display and band agree and Play scans it
-            if (_this->bandId > 0 && !gui::waterfall.selectedVFO.empty()) {
-                tuner::normalTuning(gui::waterfall.selectedVFO, BANDS[_this->bandId - 1].start);
-            }
+            if (_this->bandId > 0) { _this->showBand(); }
             _this->bandPicked = true;
         }
         const bool custom = (_this->bandId == 0);
@@ -537,6 +535,33 @@ private:
         setRadioMode(b);
     }
 
+    // put the band on the screen: centred, and zoomed in so it fills the display
+    // when it is narrower than what the receiver covers (e.g. CB); a wider band
+    // is shown with the full receiver bandwidth and scanned window by window
+    void showBand() {
+        std::string vfo = gui::waterfall.selectedVFO;
+        if (vfo.empty()) { return; }
+        const double span = stopFreq - startFreq;
+        const double rxBw = gui::waterfall.getBandwidth();
+        if (span <= 0 || rxBw <= 0) { return; }
+        if (span * 1.1 < rxBw) {
+            const double center = (startFreq + stopFreq) / 2.0;
+            const double viewBw = span * 1.1;
+            gui::waterfall.setCenterFrequency(center);
+            sigpath::sourceManager.tune(center);
+            gui::waterfall.setViewBandwidth(viewBw);
+            gui::waterfall.setViewOffset(0);
+            // keep the zoom slider in step (it maps 0..1 squared onto 1 kHz..rxBw)
+            gui::mainWindow.setViewBandwidthSlider((float)sqrt(std::max(0.0, (viewBw - 1000.0) / (rxBw - 1000.0))));
+        }
+        else {
+            gui::waterfall.setViewBandwidth(rxBw);
+            gui::waterfall.setViewOffset(0);
+            gui::mainWindow.setViewBandwidthSlider(1.0f);
+        }
+        tuner::normalTuning(vfo, startFreq);
+    }
+
     void setRadioMode(const Band& b) {
         std::string vfo = gui::waterfall.selectedVFO;
         if (vfo.empty() || !core::modComManager.interfaceExists(vfo)) { return; }
@@ -615,6 +640,7 @@ private:
             applyBand();
             saveConfig();
         }
+        showBand();
         autoLevelPending = true;
         if (bandId > 0 && bandId <= BAND_COUNT) { setRadioMode(BANDS[bandId - 1]); }
         squelchTakeOver();
