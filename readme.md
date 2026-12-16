@@ -1,3 +1,99 @@
+# SDR++ – CR34L fork
+
+> This is a personal fork of [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) by Alexandre Rouma,
+> tuned for an RTL-SDR stick on macOS (Apple Silicon), with a band scanner.
+> All credit for SDR++ goes to its authors; the original README follows below.
+> [Deutsche Version weiter unten](#deutsch).
+
+## What's different (English)
+
+### Band scanner (Scanner menu, shown by default)
+- **Band**: pick one of the built-in bands or a custom range. The bands are the same as in
+  the CR34L UV-K5 firmware, limited to what an RTL-SDR receives: 11m CB, 10m, 6m, 4m, BOS 4m,
+  FM broadcast, NAV, AIR (8.33 kHz raster), Weather SAT, 2m, Freenet, Marine, BOS 2m, MIL air,
+  TETRA, 70cm, PMR446, SRD 868, 23cm. A band sets range, channel raster, mode and bandwidth
+  (AM / NFM / WFM).
+- **Play** scans the band you are tuned to right now, starts the RTL-SDR if it isn't running,
+  and sets the level from the band's noise floor (+10 dB).
+- **Level = squelch**: while scanning, the level decides what you hear. Below it the audio is
+  muted, above it the signal opens. A live readout shows signal, noise and OPEN/muted.
+- **Resume**: *After time* (scan on after N seconds, even if a carrier is still there) or
+  *After silence* (stay while the signal lasts). A signal just left is skipped until the next pass.
+- **Stop** stays on what you heard: if the scan moved on in the last 5 s, it tunes back there.
+- Big player-style buttons: `<<` | play / stop | `>>`.
+- **Activity**: every frequency a signal was found on, with hits and time; click to tune there.
+  **Scan list** scans only these frequencies, so the list can be refined pass by pass.
+  Right click: Tune here, *Save to Frequency Manager* (into a list named after the band,
+  with mode and bandwidth), Copy frequency, Block frequency, Remove.
+- **Record transmissions**: records every received transmission with the Recorder.
+- **Blocked**: frequencies to skip (constant carriers, interference); saved, editable.
+- Settings, blocklist and band are saved in `scanner_config.json`.
+
+### RTL-SDR and general
+- New RTL-SDR devices start at full gain (0 dB was silence); RTL AGC, Bias-T and Offset Tuning
+  off, IQ correction on.
+- Offset Tuning is only shown for E4000 tuners; Invert IQ is hidden for the RTL-SDR.
+- Short explanations under the options. **Display → Show Hints** turns them on or off,
+  **Hint Language** picks English or Deutsch.
+- Recorder default folder on macOS: `~/Music/sdr++/recordings`.
+- Hidden or removed: Rigctl Server (hidden by default), SpyServer, RFspace and Hermes sources,
+  developer test entries in the Debug menu.
+- The Frequency Manager has a module interface, so other modules can add bookmarks.
+
+### Build on macOS (Apple Silicon)
+```sh
+brew install cmake pkgconf fftw glfw volk zstd portaudio librtlsdr libusb
+./build-mac.sh bundle     # builds and creates SDR++.app
+open SDR++.app
+```
+
+<a id="deutsch"></a>
+## Was ist anders (Deutsch)
+
+### Band-Scanner (Menü „Scanner“, standardmäßig eingeblendet)
+- **Band**: eines der eingebauten Bänder oder ein eigener Bereich. Die Bänder entsprechen der
+  CR34L-UV-K5-Firmware, soweit ein RTL-SDR sie empfängt: 11m CB, 10m, 6m, 4m, BOS 4m, UKW-Rundfunk,
+  NAV, AIR (8,33-kHz-Raster), Wettersatelliten, 2m, Freenet, Seefunk, BOS 2m, MIL-Flugfunk, TETRA,
+  70cm, PMR446, SRD 868, 23cm. Ein Band setzt Bereich, Kanalraster, Modus und Bandbreite
+  (AM / NFM / WFM).
+- **Play** scannt das Band, auf dem du gerade stehst, startet den RTL-SDR, falls er nicht läuft,
+  und setzt den Pegel nach dem Grundrauschen des Bands (+10 dB).
+- **Level = Rauschsperre**: Beim Scannen entscheidet der Pegel, was du hörst. Darunter ist der Ton
+  stumm, darüber öffnet das Signal. Eine Live-Anzeige zeigt Signal, Rauschen und OPEN/muted.
+- **Resume**: *After time* (nach N Sekunden weiter, auch wenn ein Träger noch da ist) oder
+  *After silence* (bleiben, solange das Signal da ist). Ein gerade verlassenes Signal wird bis zum
+  nächsten Durchlauf übersprungen.
+- **Stop** bleibt auf dem Gehörten: Ist der Scan in den letzten 5 s weitergelaufen, springt er
+  dorthin zurück.
+- Große Buttons wie bei einem Player: `<<` | Play / Stop | `>>`.
+- **Activity**: jede Frequenz, auf der etwas gefunden wurde, mit Treffern und Uhrzeit; Klick stimmt
+  dorthin ab. **Scan list** scannt nur diese Frequenzen, so lässt sich die Liste Runde für Runde
+  verfeinern. Rechtsklick: Tune here, *Save to Frequency Manager* (in eine Liste mit dem Bandnamen,
+  mit Modus und Bandbreite), Copy frequency, Block frequency, Remove.
+- **Record transmissions**: nimmt jede empfangene Aussendung mit dem Recorder auf.
+- **Blocked**: Frequenzen, die übersprungen werden (Dauerträger, Störer); gespeichert, editierbar.
+- Einstellungen, Sperrliste und Band werden in `scanner_config.json` gespeichert.
+
+### RTL-SDR und Allgemeines
+- Neue RTL-SDR-Geräte starten mit voller Verstärkung (0 dB war Stille); RTL AGC, Bias-T und
+  Offset Tuning aus, IQ-Korrektur an.
+- Offset Tuning erscheint nur bei E4000-Tunern; Invert IQ ist beim RTL-SDR ausgeblendet.
+- Kurze Erklärungen unter den Optionen. **Display → Show Hints** schaltet sie ein oder aus,
+  **Hint Language** wählt English oder Deutsch.
+- Standard-Aufnahmeordner unter macOS: `~/Music/sdr++/recordings`.
+- Ausgeblendet oder entfernt: Rigctl Server (standardmäßig aus), die Quellen SpyServer, RFspace und
+  Hermes, Entwickler-Testeinträge im Debug-Menü.
+- Der Frequency Manager hat eine Modul-Schnittstelle, über die andere Module Lesezeichen anlegen.
+
+### Bauen unter macOS (Apple Silicon)
+```sh
+brew install cmake pkgconf fftw glfw volk zstd portaudio librtlsdr libusb
+./build-mac.sh bundle     # baut und erzeugt SDR++.app
+open SDR++.app
+```
+
+---
+
 # SDR++, The bloat-free SDR software<br>
 
 ![Screenshot](https://i.imgur.com/Ter2MQJ.png)
