@@ -306,9 +306,18 @@ private:
             sumSeen = now;
             sumValid = true;
         }
+        // is this carrier carrying a traffic (voice/data) channel right now, or is it
+        // the control channel? dl_usage 4 = traffic; a VOICE timeslot (content 4) also
+        // means a traffic channel is up. Held briefly so a single frame doesn't flicker.
+        if (osmotetradecoder.getRxState() == 2) {
+            bool voiceTs = false;
+            for (int i = 0; i < 4; i++) { if (osmotetradecoder.getTimeslotContent(i) == 4) { voiceTs = true; } }
+            const int dl = osmotetradecoder.getDlUsage();
+            if (dl == 4 || voiceTs) { sumTrafficSeen = now; }  // TETRA_DL_US_TRAFFIC
+        }
         const double age = std::chrono::duration<double>(now - sumSeen).count();
         const float lh = ImGui::GetTextLineHeightWithSpacing();
-        ImGui::BeginChild(CONCAT("##_tetrademod_sum_", name), ImVec2(0, lh * 4.2f), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::BeginChild(CONCAT("##_tetrademod_sum_", name), ImVec2(0, lh * 5.3f), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::PushTextWrapPos(0);
         if (!sumValid || age > 10.0) {
             ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.1f, 1.0f), "%s", symbolExtractor.sync ? "Synchronising..." : "No TETRA signal (put the VFO on a carrier)");
@@ -321,6 +330,10 @@ private:
             if (sumEnc) { ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.3f, 1.0f), "Encrypted network"); }
             else { ImGui::TextColored(ImVec4(0.3f, 0.95f, 0.3f, 1.0f), "No air encryption"); }
             ImGui::Text("DL %.4f / UL %.4f MHz", sumDl / 1e6, sumUl / 1e6);
+            // control vs traffic channel
+            const double tAge = std::chrono::duration<double>(now - sumTrafficSeen).count();
+            if (tAge < 1.5) { ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "Traffic channel (voice/data active now)"); }
+            else { ImGui::TextColored(ImVec4(0.3f, 0.95f, 0.3f, 1.0f), "Control channel (signalling)"); }
             if (age > 2.0) { ImGui::TextDisabled("(last seen %.0f s ago)", age); }
         }
         ImGui::PopTextWrapPos();
@@ -329,7 +342,7 @@ private:
     int sumMcc = 0, sumMnc = 0, sumCc = 0;
     bool sumEnc = false, sumValid = false;
     double sumDl = 0, sumUl = 0;
-    std::chrono::steady_clock::time_point sumSeen;
+    std::chrono::steady_clock::time_point sumSeen, sumTrafficSeen;
 
     // CR34L: separate window with everything the decoder knows
     static void drawWindow(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
