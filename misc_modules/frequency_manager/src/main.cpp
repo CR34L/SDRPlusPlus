@@ -590,6 +590,27 @@ private:
         if (selectedNames.size() == 0 && _this->selectedListName != "") { style::endDisabled(); }
         ImGui::EndTable();
 
+        // all lists at once, as one JSON file (backup / move to another machine)
+        if (_this->selectedListName == "") { style::endDisabled(); }
+        ImGui::BeginTable(("freq_manager_all_btn_table" + _this->name).c_str(), 2);
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        if (ImGui::Button(("Import all##_freq_mgr_imp_all_" + _this->name).c_str(), ImVec2(ImGui::GetContentRegionAvail().x, 0)) && !_this->importOpen && !_this->importAllOpen) {
+            _this->importAllOpen = true;
+            _this->importAllDialog = new pfd::open_file("Import all lists", "", { "JSON Files (*.json)", "*.json", "All Files", "*" });
+        }
+        ImGui::TableSetColumnIndex(1);
+        if (ImGui::Button(("Export all##_freq_mgr_exp_all_" + _this->name).c_str(), ImVec2(ImGui::GetContentRegionAvail().x, 0)) && !_this->exportOpen) {
+            config.acquire();
+            _this->exportedBookmarks = json::object();
+            _this->exportedBookmarks["lists"] = config.conf["lists"];
+            config.release();
+            _this->exportOpen = true;
+            _this->exportDialog = new pfd::save_file("Export all lists", "frequencies.json", { "JSON Files (*.json)", "*.json", "All Files", "*" });
+        }
+        ImGui::EndTable();
+        if (_this->selectedListName == "") { style::beginDisabled(); }
+
         if (ImGui::Button(("Select displayed lists##_freq_mgr_exp_" + _this->name).c_str(), ImVec2(menuWidth, 0))) {
             _this->selectListsOpen = true;
         }
@@ -632,6 +653,14 @@ private:
                 _this->importBookmarks(paths[0]);
             }
             delete _this->importDialog;
+        }
+        if (_this->importAllOpen && _this->importAllDialog->ready()) {
+            _this->importAllOpen = false;
+            std::vector<std::string> paths = _this->importAllDialog->result();
+            if (paths.size() > 0) {
+                _this->importAll(paths[0]);
+            }
+            delete _this->importAllDialog;
         }
         if (_this->exportOpen && _this->exportDialog->ready()) {
             _this->exportOpen = false;
@@ -792,6 +821,8 @@ private:
     bool exportOpen = false;
     pfd::open_file* importDialog;
     pfd::save_file* exportDialog;
+    bool importAllOpen = false;
+    pfd::open_file* importAllDialog;
 
     void importBookmarks(std::string path) {
         std::ifstream fs(path);
@@ -828,8 +859,44 @@ private:
 
     void exportBookmarks(std::string path) {
         std::ofstream fs(path);
-        fs << exportedBookmarks;
+        fs << exportedBookmarks.dump(4);
         fs.close();
+    }
+
+    // file from "Export all": {"lists": {name: {showOnWaterfall, bookmarks}}}.
+    // Lists are created if missing; bookmarks already there (same name) are kept.
+    void importAll(std::string path) {
+        json in;
+        try {
+            std::ifstream fs(path);
+            fs >> in;
+        }
+        catch (const std::exception& e) {
+            flog::error("Cannot read {0}: {1}", path, e.what());
+            return;
+        }
+        if (!in.contains("lists") || !in["lists"].is_object()) {
+            flog::error("File does not contain any lists");
+            return;
+        }
+        config.acquire();
+        for (auto& [listName, list] : in["lists"].items()) {
+            if (!config.conf["lists"].contains(listName)) {
+                config.conf["lists"][listName]["showOnWaterfall"] = list.value("showOnWaterfall", true);
+                config.conf["lists"][listName]["bookmarks"] = json::object();
+            }
+            if (!list.contains("bookmarks") || !list["bookmarks"].is_object()) { continue; }
+            json& dst = config.conf["lists"][listName]["bookmarks"];
+            for (auto& [bmName, bm] : list["bookmarks"].items()) {
+                if (dst.contains(bmName)) { continue; }
+                if (!bm.contains("frequency") || !bm.contains("bandwidth") || !bm.contains("mode")) { continue; }
+                dst[bmName] = bm;
+            }
+        }
+        config.release(true);
+        refreshLists();
+        loadByName(selectedListName);
+        refreshWaterfallBookmarks();
     }
 
     std::string name;

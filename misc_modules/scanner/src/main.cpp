@@ -84,10 +84,14 @@ public:
         gui::menu.registerEntry(name, menuHandler, this, NULL);
         monitorRun = true;
         monitorThread = std::thread(&ScannerModule::monitor, this);
+        fftRedrawHandler.ctx = this;
+        fftRedrawHandler.handler = fftRedraw;
+        gui::waterfall.onFFTRedraw.bindHandler(&fftRedrawHandler);
     }
 
     ~ScannerModule() {
         gui::menu.removeEntry(name);
+        gui::waterfall.onFFTRedraw.unbindHandler(&fftRedrawHandler);
         stop();
         monitorRun = false;
         if (monitorThread.joinable()) { monitorThread.join(); }
@@ -238,17 +242,29 @@ private:
             else {
                 ImGui::TextUnformatted("Status: Idle");
             }
+            // stopped on something worth keeping: the tuned frequency
+            if (gui::mainWindow.isPlaying()) {
+                double f = _this->vfoFreq();
+                if (_this->iconButton("##scanner_add_idle", ICON_SAVE, (std::string("Save ") + _this->bandName(f)).c_str(), ImVec2(menuWidth, BTN_H()))) {
+                    _this->saveToFreqMan(f);
+                }
+            }
         }
         else {
             SmGui::Hint("Stop stays on the frequency heard last.\nStop bleibt auf der zuletzt gehörten Frequenz.");
             if (_this->receiving) {
                 ImGui::TextColored(ImVec4(0, 1, 0, 1), "Status: Receiving %.4f MHz", _this->current / 1e6);
                 // a carrier or interferer: skip it now and from now on
-                if (ImGui::Button(("Block this frequency##scanner_block_" + _this->name).c_str(), ImVec2(menuWidth, BTN_H()))) {
+                // one row: block (red) | save to the frequency manager (green)
+                const float gap = ImGui::GetStyle().ItemSpacing.x;
+                const float half = (menuWidth - gap) * 0.5f;
+                if (_this->iconButton("##scanner_block", ICON_BLOCK, "Block", ImVec2(half, BTN_H()))) {
                     std::lock_guard<std::mutex> lck(_this->scanMtx);
-                    _this->blacklist.push_back(_this->current);
-                    _this->setReceiving(false);
-                    _this->saveConfig();
+                    _this->blockFreq(_this->current);
+                }
+                ImGui::SameLine(0, gap);
+                if (_this->iconButton("##scanner_add", ICON_SAVE, (std::string("Save ") + _this->bandName(_this->current)).c_str(), ImVec2(half, BTN_H()))) {
+                    _this->saveToFreqMan(_this->current);
                 }
             }
             else if (_this->tuning) {
@@ -400,6 +416,63 @@ private:
             blacklist.erase(blacklist.begin() + remove);
             saveConfig();
         }
+    }
+
+    enum Icon { ICON_BLOCK, ICON_SAVE };
+
+    // colored button with a drawn icon left of the text
+    bool iconButton(const char* id, Icon icon, const char* text, ImVec2 size) {
+        ImVec4 base = (icon == ICON_BLOCK) ? ImVec4(0.70f, 0.16f, 0.16f, 1.0f) : ImVec4(0.13f, 0.52f, 0.25f, 1.0f);
+        ImVec4 hover(base.x * 1.25f, base.y * 1.25f, base.z * 1.25f, 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_Button, base);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, hover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, base);
+        bool hit = ImGui::Button((std::string(id) + "_" + name).c_str(), size);
+        ImGui::PopStyleColor(3);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const float r = (b.y - a.y) * 0.22f;
+        ImVec2 ts = ImGui::CalcTextSize(text);
+        const float w = 2 * r + 8 + ts.x;
+        const float x0 = a.x + std::max(6.0f, ((b.x - a.x) - w) * 0.5f);
+        ImVec2 c(x0 + r, (a.y + b.y) * 0.5f);
+        const ImU32 white = IM_COL32(255, 255, 255, 255);
+        if (icon == ICON_BLOCK) {
+            dl->AddCircle(c, r, white, 20, 2.0f);
+            dl->AddLine(ImVec2(c.x - r * 0.7f, c.y + r * 0.7f), ImVec2(c.x + r * 0.7f, c.y - r * 0.7f), white, 2.0f);
+        }
+        else {
+            dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y), white, 2.5f);
+            dl->AddLine(ImVec2(c.x, c.y - r), ImVec2(c.x, c.y + r), white, 2.5f);
+        }
+        dl->PushClipRect(a, b, true);
+        dl->AddText(ImVec2(x0 + 2 * r + 8, c.y - ts.y * 0.5f), white, text);
+        dl->PopClipRect();
+        return hit;
+    }
+
+    // badges in the spectrum on frequencies the scanner skips, so it's clear why
+    // it doesn't stop there: red = blocked, grey = skipped for this pass
+    static void fftRedraw(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
+        ScannerModule* _this = (ScannerModule*)ctx;
+        for (double f : _this->blacklist) { _this->drawBadge(args, f, "blocked", IM_COL32(200, 40, 40, 230)); }
+        double left = _this->leftFreq;
+        if (_this->running && left != 0) { _this->drawBadge(args, left, "skipped", IM_COL32(110, 110, 110, 230)); }
+    }
+
+    void drawBadge(const ImGui::WaterFall::FFTRedrawArgs& args, double f, const char* text, ImU32 col) {
+        if (f < args.lowFreq || f > args.highFreq) { return; }
+        float x = args.min.x + std::round((f - args.lowFreq) * args.freqToPixelRatio);
+        ImDrawList* dl = args.window->DrawList;
+        dl->AddLine(ImVec2(x, args.min.y), ImVec2(x, args.max.y), (col & 0x00FFFFFF) | 0x70000000, 1.0f);
+        ImGui::PushFont(style::smallFont);
+        ImVec2 ts = ImGui::CalcTextSize(text);
+        const float padX = 4, padY = 1;
+        float y1 = args.max.y - 4, y0 = y1 - ts.y - 2 * padY;
+        float x0 = std::clamp<float>(x - ts.x * 0.5f - padX, args.min.x, args.max.x - ts.x - 2 * padX);
+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + ts.x + 2 * padX, y1), col, 4.0f);
+        dl->AddText(ImVec2(x0 + padX, y0 + padY), IM_COL32(255, 255, 255, 255), text);
+        ImGui::PopFont();
     }
 
     enum Symbol { SYM_BACK, SYM_PLAY, SYM_STOP, SYM_FORW };
@@ -969,7 +1042,8 @@ private:
     std::chrono::time_point<std::chrono::high_resolution_clock> lastTuneTime;
     std::chrono::time_point<std::chrono::high_resolution_clock> receiveStartTime;
     std::thread workerThread;
-    std::thread monitorThread;      // squelch by level while not scanning
+    std::thread monitorThread;
+    EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;      // squelch by level while not scanning
     bool monitorRun = false;
     std::mutex scanMtx;
 };

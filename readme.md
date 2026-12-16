@@ -27,7 +27,10 @@
   Right click: Tune here, *Save to Frequency Manager* (into a list named after the band,
   with mode and bandwidth), Copy frequency, Block frequency, Remove.
 - **Record transmissions**: records every received transmission with the Recorder.
-- **Blocked**: frequencies to skip (constant carriers, interference); saved, editable.
+- While receiving: **Block** (red) and **Save** (green, into the band's list in the Frequency
+  Manager) in one row; stopped, **Save** stores the tuned frequency.
+- **Blocked**: frequencies to skip (constant carriers, interference); saved, editable. The spectrum
+  marks them with a red *blocked* badge, and the signal just left with a grey *skipped* badge.
 - Settings, blocklist and band are saved in `scanner_config.json`.
 
 ### RTL-SDR and general
@@ -39,7 +42,8 @@
 - Recorder default folder on macOS: `~/Music/sdr++/recordings`.
 - Hidden or removed: Rigctl Server (hidden by default), SpyServer, RFspace and Hermes sources,
   developer test entries in the Debug menu.
-- The Frequency Manager has a module interface, so other modules can add bookmarks.
+- Frequency Manager: **Export all / Import all** saves or loads all lists as one JSON file; a
+  module interface lets other modules add bookmarks.
 
 ### Build on macOS (Apple Silicon)
 ```sh
@@ -73,7 +77,11 @@ open SDR++.app
   verfeinern. Rechtsklick: Tune here, *Save to Frequency Manager* (in eine Liste mit dem Bandnamen,
   mit Modus und Bandbreite), Copy frequency, Block frequency, Remove.
 - **Record transmissions**: nimmt jede empfangene Aussendung mit dem Recorder auf.
+- Beim Empfang: **Block** (rot) und **Save** (grün, in die Bandliste des Frequency Managers) in
+  einer Zeile; im Stand speichert **Save** die eingestellte Frequenz.
 - **Blocked**: Frequenzen, die übersprungen werden (Dauerträger, Störer); gespeichert, editierbar.
+  Das Spektrum markiert sie mit einem roten Badge *blocked*, das gerade verlassene Signal mit einem
+  grauen *skipped*.
 - Einstellungen, Sperrliste und Band werden in `scanner_config.json` gespeichert.
 
 ### RTL-SDR und Allgemeines
@@ -85,7 +93,8 @@ open SDR++.app
 - Standard-Aufnahmeordner unter macOS: `~/Music/sdr++/recordings`.
 - Ausgeblendet oder entfernt: Rigctl Server (standardmäßig aus), die Quellen SpyServer, RFspace und
   Hermes, Entwickler-Testeinträge im Debug-Menü.
-- Der Frequency Manager hat eine Modul-Schnittstelle, über die andere Module Lesezeichen anlegen.
+- Frequency Manager: **Export all / Import all** speichert oder lädt alle Listen als eine JSON-Datei;
+  über eine Modul-Schnittstelle legen andere Module Lesezeichen an.
 
 ### Bauen unter macOS (Apple Silicon)
 ```sh
