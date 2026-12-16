@@ -65,6 +65,7 @@ static const Band BANDS[] = {
 };
 static const int BAND_COUNT = sizeof(BANDS) / sizeof(BANDS[0]);
 static const int MAX_ACTIVITY = 100;
+enum { RESUME_TIME = 0, RESUME_SILENCE = 1 };
 static const float AUTO_LEVEL_MARGIN = 10.0f;  // dB above the noise floor
 
 class ScannerModule : public ModuleManager::Instance {
@@ -150,7 +151,15 @@ private:
         }
         if (_this->running) { ImGui::EndDisabled(); }
 
-        // resume: stay on a signal, scan on after this many seconds of silence
+        // resume: after a fixed time on the signal, or after this long silence
+        ImGui::LeftLabel("Resume");
+        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+        if (ImGui::Combo(("##scanner_resume_mode_" + _this->name).c_str(), &_this->resumeMode, "After time\0After silence\0")) {
+            _this->saveConfig();
+        }
+        SmGui::Hint(_this->resumeMode == RESUME_TIME
+                    ? "Scans on after the time below, even if the signal is still there.\nScannt nach der Zeit unten weiter, auch wenn das Signal noch da ist."
+                    : "Stays while the signal lasts, scans on after the time below of silence.\nBleibt, solange das Signal da ist; scannt nach der Zeit unten Stille weiter.");
         ImGui::LeftLabel("Resume after (s)");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
         if (ImGui::SliderInt("##scanner_resume", &_this->resumeSec, 1, 60)) {
@@ -468,11 +477,16 @@ private:
         if (on == receiving) { return; }
         receiving = on;
         if (on) {
+            receiveStartTime = std::chrono::high_resolution_clock::now();
             logActivity(current);
             recordStart();
         }
         else {
             recordStop();
+            // go on in scan direction: searching backwards first would find the
+            // signal just left (a carrier) again at once
+            reverseLock = true;
+            leftFreq = current;  // and skip it for the rest of this pass
         }
     }
 
@@ -493,6 +507,7 @@ private:
     }
 
     bool isBlocked(double freq) {
+        if (leftFreq != 0 && fabs(leftFreq - freq) < interval / 2.0) { return true; }
         for (double b : blacklist) {
             if (fabs(b - freq) < interval / 2.0) { return true; }
         }
@@ -585,7 +600,9 @@ private:
                     if (maxLevel >= level) {
                         lastSignalTime = now;
                     }
-                    else if ((std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSignalTime)).count() > resumeSec * 1000) {
+                    if (resumeMode == RESUME_TIME
+                        ? (std::chrono::duration_cast<std::chrono::milliseconds>(now - receiveStartTime)).count() > resumeSec * 1000
+                        : (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSignalTime)).count() > resumeSec * 1000) {
                         setReceiving(false);
                         if (listMode) { listNext(now); }
                     }
@@ -625,11 +642,11 @@ private:
                     // There is no signal on the visible spectrum, tune in scan direction and retry
                     if (scanUp) {
                         current = topLimit + interval;
-                        if (current > stopFreq) { current = startFreq; }
+                        if (current > stopFreq) { current = startFreq; leftFreq = 0; }
                     }
                     else {
                         current = bottomLimit - interval;
-                        if (current < startFreq) { current = stopFreq; }
+                        if (current < startFreq) { current = stopFreq; leftFreq = 0; }
                     }
 
                     // If the new current frequency is outside the visible bandwidth, wait for retune
@@ -653,6 +670,7 @@ private:
             return;
         }
         listIdx = (listIdx + 1) % (int)listFreqs.size();
+        if (listIdx == 0) { leftFreq = 0; }  // new pass through the list
         current = listFreqs[listIdx];
         lastTuneTime = now;
         tuning = true;
@@ -707,6 +725,7 @@ private:
             if (c.contains("stop")) { stopFreq = c["stop"]; }
             if (c.contains("interval")) { interval = c["interval"]; }
             if (c.contains("level")) { level = c["level"]; }
+            if (c.contains("resumeMode")) { resumeMode = std::clamp<int>(c["resumeMode"], 0, 1); }
             if (c.contains("resumeSec")) { resumeSec = std::clamp<int>(c["resumeSec"], 1, 60); }
             if (c.contains("record")) { recordEnabled = c["record"]; }
             if (c.contains("blacklist")) {
@@ -731,6 +750,7 @@ private:
         c["interval"] = interval;
         c["level"] = level;
         c["resumeSec"] = resumeSec;
+        c["resumeMode"] = resumeMode;
         c["record"] = recordEnabled;
         c["blacklist"] = blacklist;
         config.release(true);
@@ -749,6 +769,8 @@ private:
     double passbandRatio = 10.0;
     int tuningTime = 250;
     int resumeSec = 10;
+    int resumeMode = RESUME_TIME;
+    double leftFreq = 0;            // signal just left: skipped until the pass wraps
     float level = -50.0;
     bool recordEnabled = false;
     bool recording = false;
@@ -771,6 +793,7 @@ private:
     std::vector<double> blacklist;
     std::chrono::time_point<std::chrono::high_resolution_clock> lastSignalTime;
     std::chrono::time_point<std::chrono::high_resolution_clock> lastTuneTime;
+    std::chrono::time_point<std::chrono::high_resolution_clock> receiveStartTime;
     std::thread workerThread;
     std::mutex scanMtx;
 };
