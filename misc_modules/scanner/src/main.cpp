@@ -2,6 +2,7 @@
 #include <module.h>
 #include <gui/gui.h>
 #include <gui/style.h>
+#include <gui/smgui.h>
 #include <signal_path/signal_path.h>
 #include <config.h>
 #include <core.h>
@@ -59,6 +60,7 @@ static const Band BANDS[] = {
 };
 static const int BAND_COUNT = sizeof(BANDS) / sizeof(BANDS[0]);
 static const int MAX_ACTIVITY = 100;
+static const float AUTO_LEVEL_MARGIN = 10.0f;  // dB above the noise floor
 
 class ScannerModule : public ModuleManager::Instance {
 public:
@@ -183,6 +185,7 @@ private:
             if (ImGui::Button("Start##scanner_start", ImVec2(menuWidth, 0))) {
                 _this->start();
             }
+            SmGui::Hint("Start scans the band shown now and sets the level from its noise.\nStart scannt das gerade angezeigte Band und setzt den Pegel nach dessen Rauschen.");
             // second pass: only the frequencies found so far (the temporary list)
             if (_this->activity.empty()) { ImGui::BeginDisabled(); }
             if (ImGui::Button("Scan list##scanner_list_start", ImVec2(menuWidth, 0))) {
@@ -341,9 +344,28 @@ private:
         if (listMode && listFreqs.empty()) { stopLocked(); }
     }
 
+    // the band the receiver is tuned to right now (VFO frequency), 0 if none
+    int bandOfDisplay() {
+        std::string vfo = gui::waterfall.selectedVFO;
+        double f = gui::waterfall.getCenterFrequency();
+        if (!vfo.empty()) { f += sigpath::vfoManager.getOffset(vfo); }
+        for (int i = 0; i < BAND_COUNT; i++) {
+            if (f >= BANDS[i].start && f < BANDS[i].stop) { return i + 1; }
+        }
+        return 0;
+    }
+
     void start() {
         if (running) { return; }
         if (workerThread.joinable()) { workerThread.join(); }
+        // scan the band shown now; outside the known bands keep the selection
+        int shown = bandOfDisplay();
+        if (shown) {
+            bandId = shown;
+            applyBand();
+            saveConfig();
+        }
+        autoLevelPending = true;
         if (bandId > 0 && bandId <= BAND_COUNT) { setRadioMode(BANDS[bandId - 1]); }
         listMode = false;
         current = startFreq;
@@ -461,6 +483,20 @@ private:
 
                 // Gather VFO data
                 double vfoWidth = sigpath::vfoManager.getBandwidth(gui::waterfall.selectedVFO);
+
+                // Auto level at start: noise floor of the visible band part (median of
+                // the FFT bins, so signals don't pull it up) plus a margin
+                if (autoLevelPending && !tuning) {
+                    int lo = std::clamp<int>((std::max(startFreq, wfStart) - wfStart) * dataWidth / wfWidth, 0, dataWidth - 1);
+                    int hi = std::clamp<int>((std::min(stopFreq, wfEnd) - wfStart) * dataWidth / wfWidth, 0, dataWidth - 1);
+                    if (hi - lo > 16) {
+                        std::vector<float> bins(data + lo, data + hi + 1);
+                        std::nth_element(bins.begin(), bins.begin() + bins.size() / 2, bins.end());
+                        level = std::clamp<float>(bins[bins.size() / 2] + AUTO_LEVEL_MARGIN, -150.0f, 0.0f);
+                        autoLevelPending = false;
+                        saveConfig();
+                    }
+                }
 
                 if (receiving) {
                     float maxLevel = getMaxLevel(data, current, vfoWidth, dataWidth, wfStart, wfWidth);
@@ -637,6 +673,7 @@ private:
     bool tuning = false;
     bool scanUp = true;
     bool reverseLock = false;
+    bool autoLevelPending = false;  // set the level from the noise at the next FFT
     bool listMode = false;          // scanning the activity list instead of the band
     std::vector<double> listFreqs;  // snapshot of the list being scanned, sorted
     int listIdx = 0;
