@@ -229,6 +229,7 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["moduleInstances"]["Signal Analysis"] = "signal_analysis";  // modulation guess (this fork)
     defConfig["moduleInstances"]["TETRA Demodulator"] = "tetra_demodulator";  // TETRA decoder (this fork)
     defConfig["moduleInstances"]["Satellite Imagery"] = "sat_imagery";  // public weather imagery viewer (this fork)
+    defConfig["moduleInstances"]["Satellite Predictor"] = "sat_predict";  // weather-sat pass predictor (this fork)
 
 
     // Themes

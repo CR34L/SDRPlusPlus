@@ -91,6 +91,17 @@
 - Pick a source, press **Load / Refresh**, or turn on **Auto refresh** with an interval. The
   image opens in its own window. All sources are public and need no login.
 
+### Satellite pass predictor (module "Satellite Predictor")
+- Tells you **when the weather satellites are overhead** so you can catch an APT/LRPT pass.
+  Loads TLEs from Celestrak (needs `curl`) and propagates them with an in-tree SGP4
+  implementation, verified against the python `sgp4` library and `skyfield`.
+- Enter your location (lat/lon/alt) once. The table then shows, per satellite
+  (NOAA 15/18/19, Meteor-M2 3/4, ISS): whether it is **up now** (green, with live
+  elevation, direction and Doppler), or the **next pass** (countdown, clock time, rise→set
+  direction) and the **maximum elevation** (higher = better pass).
+- **Tune** jumps the radio to that satellite's downlink frequency.
+- TLEs are cached and auto-refreshed; press **Refresh TLEs** to force an update.
+
 ### RTL-SDR and general
 - New RTL-SDR devices start at full gain (0 dB was silence); RTL AGC, Bias-T and Offset Tuning
   off, IQ correction on.
@@ -204,6 +215,17 @@ open SDR++.app
   Himawari Full Disk (Asien/Pazifik) und ein Ganzerd-Echtfarbbild von NASA Worldview.
 - Quelle wählen, **Load / Refresh** drücken oder **Auto refresh** mit Intervall einschalten. Das
   Bild öffnet sich in einem eigenen Fenster. Alle Quellen sind öffentlich und ohne Login.
+
+### Satelliten-Vorhersage (Modul „Satellite Predictor“)
+- Zeigt, **wann die Wettersatelliten über dir sind**, damit du einen APT/LRPT-Überflug
+  erwischst. Lädt TLE-Bahndaten von Celestrak (braucht `curl`) und rechnet sie mit einer
+  eigenen SGP4-Implementierung weiter, geprüft gegen die python-Bibliothek `sgp4` und `skyfield`.
+- Standort einmal eingeben (Breite/Länge/Höhe). Die Tabelle zeigt dann je Satellit
+  (NOAA 15/18/19, Meteor-M2 3/4, ISS): ob er **jetzt** oben ist (grün, mit Elevation,
+  Richtung und Doppler) oder den **nächsten Überflug** (Countdown, Uhrzeit, Aufgang→Untergang)
+  und die **maximale Elevation** (höher = besserer Überflug).
+- **Tune** stimmt das Radio auf die Downlink-Frequenz des Satelliten ab.
+- TLEs werden zwischengespeichert und automatisch erneuert; **Refresh TLEs** erzwingt ein Update.
 
 ### RTL-SDR und Allgemeines
 - Neue RTL-SDR-Geräte starten mit voller Verstärkung (0 dB war Stille); RTL AGC, Bias-T und

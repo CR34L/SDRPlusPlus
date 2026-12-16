@@ -69,6 +69,7 @@ option(OPT_BUILD_RIGCTL_SERVER "Rigctl backend for controlling SDR++ with softwa
 option(OPT_BUILD_SCANNER "Frequency scanner" ON)
 option(OPT_BUILD_SIGNAL_ANALYSIS "Signal analysis: modulation guess and demodulator quick select" ON)
 option(OPT_BUILD_SAT_IMAGERY "Public weather-satellite imagery viewer (GOES/Himawari/NASA, needs curl)" ON)
+option(OPT_BUILD_SAT_PREDICT "Weather-satellite pass predictor (SGP4, needs curl for TLEs)" ON)
 option(OPT_BUILD_SCHEDULER "Build the scheduler" OFF)
 
 # Other options
@@ -352,6 +353,10 @@ endif (OPT_BUILD_SIGNAL_ANALYSIS)
 if (OPT_BUILD_SAT_IMAGERY)
 add_subdirectory("misc_modules/sat_imagery")
 endif (OPT_BUILD_SAT_IMAGERY)
+
+if (OPT_BUILD_SAT_PREDICT)
+add_subdirectory("misc_modules/sat_predict")
+endif (OPT_BUILD_SAT_PREDICT)
 
 if (OPT_BUILD_SCHEDULER)
 add_subdirectory("misc_modules/scheduler")
