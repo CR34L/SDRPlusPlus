@@ -419,6 +419,23 @@ private:
             }
         }
 
+        // signals on air now, with a capture button each (steady ones don't trigger)
+        {
+            auto air = burst.onAir();
+            if (burst.settings.on && ImGui::CollapsingHeader(("On air now (" + std::to_string(air.size()) + ")###sigana_cap_air").c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (air.empty()) { ImGui::TextDisabled("Nothing above the trigger right now."); }
+                for (size_t i = 0; i < air.size(); i++) {
+                    auto& o = air[i];
+                    if (ImGui::SmallButton(("Capture##sigana_air_" + std::to_string(i)).c_str())) { burst.captureNow(o.freq, o.width, 2.0); }
+                    if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Records the last 2 s of this signal and analyses it.\nNimmt die letzten 2 s dieses Signals auf und analysiert sie."); }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton(("Tune##sigana_air_t_" + std::to_string(i)).c_str()) && !gui::waterfall.selectedVFO.empty()) { tuner::normalTuning(gui::waterfall.selectedVFO, o.freq); }
+                    ImGui::SameLine();
+                    ImGui::Text("%.4f MHz   %.1f kHz   +%.0f dB", o.freq / 1e6, o.width / 1000, o.level);
+                }
+            }
+        }
+
         // list
         burst_capture::Capture sel;
         bool haveSel = false;

@@ -357,7 +357,9 @@ namespace digital_analyzer {
             }
             a1.db -= bandMed;
         }
-        const bool carrier = a1.db > 22.0f;
+        // a real carrier (AM) stands far out; long captures of noise-like signals show
+        // single bins up to ~25 dB over the median
+        const bool carrier = a1.db > 30.0f;
 
         // decide
         const bool constEnv = cov < 0.22;

@@ -152,6 +152,40 @@ namespace burst_capture {
                 }
             }
         }
+        struct OnAir {
+            double freq, width;
+            float level;  // dB above the band floor
+        };
+        std::vector<OnAir> onAir() {
+            std::lock_guard<std::mutex> lck(airMtx);
+            return air;
+        }
+
+        // record the last `seconds` of a signal now (for ones that stay on)
+        void captureNow(double freq, double width, double seconds) {
+            Job j;
+            {
+                std::lock_guard<std::mutex> lck(ringMtx);
+                if (ring.empty() || ringFs <= 0) { return; }
+                const uint64_t L = ring.size();
+                const uint64_t want = std::min<uint64_t>((uint64_t)(seconds * ringFs), L - 1);
+                const uint64_t a = total > want ? total - want : 0;
+                j.iq.resize(total - a);
+                for (uint64_t i = a; i < total; i++) { j.iq[i - a] = ring[i % L]; }
+                j.fsIn = ringFs;
+            }
+            const double center = centerFreq ? centerFreq() : 0;
+            j.offset = freq - center;
+            j.freq = freq;
+            j.width = width;
+            j.snr = 0;
+            for (auto& o : onAir()) { if (fabs(o.freq - freq) < 1000) { j.snr = o.level; } }
+            j.continuous = true;
+            j.when = std::chrono::system_clock::now() - std::chrono::milliseconds((int)(seconds * 1000));
+            std::lock_guard<std::mutex> lck(jobMtx);
+            jobs.push_back(std::move(j));
+        }
+
         // own flex decoders for rtl_433: name -> spec ("n=name,m=OOK_PWM,s=..,l=..,r=..")
         std::map<std::string, std::string> decoders() {
             std::lock_guard<std::mutex> lck(decMtx);
@@ -241,6 +275,47 @@ namespace burst_capture {
         std::deque<Capture> captures;  // newest first
         int nextId = 1;
 
+        std::mutex airMtx;
+        std::vector<OnAir> air;
+
+        void updateOnAir(const std::vector<float>& slow, double center, double res, int N) {
+            std::vector<float> sd(slow.begin() + N / 20, slow.end() - N / 20);
+            std::nth_element(sd.begin(), sd.begin() + sd.size() / 3, sd.end());
+            const float floor = sd[sd.size() / 3];
+            const float trig = settings.trigger;
+            const double margin = std::max(3 * res, (double)settings.mergeHz * 0.5);
+            std::vector<OnAir> out;
+            const int edge = N / 20;
+            for (int i = edge; i < N - edge;) {
+                if (slow[i] - floor <= trig) { i++; continue; }
+                int a = i, b = i;
+                float pk = -1e9f;
+                double wsum = 0, fsum = 0;
+                for (int k = i; k < N - edge; k++) {
+                    const float ex = slow[k] - floor;
+                    if (ex > trig) { b = k; }
+                    else if ((k - b) * res > margin) { break; }
+                    pk = std::max(pk, ex);
+                }
+                for (int k = a; k <= b; k++) {
+                    const double w = pow(10.0, std::max(0.0f, slow[k] - floor) / 10.0);
+                    wsum += w;
+                    fsum += w * k;
+                }
+                i = b + 1;
+                // width within 20 dB of the peak
+                int a20 = b, b20 = a;
+                for (int k = a; k <= b; k++) {
+                    if (slow[k] - floor >= pk - 20) { a20 = std::min(a20, k); b20 = std::max(b20, k); }
+                }
+                out.push_back({ center + (fsum / wsum - N / 2) * res, (b20 - a20 + 1) * res, pk });
+            }
+            std::sort(out.begin(), out.end(), [](const OnAir& x, const OnAir& y) { return x.level > y.level; });
+            if (out.size() > 24) { out.resize(24); }
+            std::lock_guard<std::mutex> lck(airMtx);
+            air = out;
+        }
+
         std::mutex decMtx;
         std::map<std::string, std::string> decs;
 
@@ -266,6 +341,8 @@ namespace burst_capture {
             std::vector<cf> block;
             std::vector<Event> events, recent;
             uint64_t readPos = 0;
+            std::vector<float> slow;
+            int onAirTick = 0;
             double fs = 0, lastCenter = 0;
             int accCount = 0;
             bool noiseInit = false;
@@ -356,9 +433,20 @@ namespace burst_capture {
                     acc[i] = 0;
                 }
                 if (!noiseInit) {
-                    noise = db;
+                    // start from the floor of the band, not from this frame: signals that
+                    // are already on are then seen (and recorded once) too
+                    std::vector<float> sd(db.begin() + N / 20, db.end() - N / 20);
+                    std::nth_element(sd.begin(), sd.begin() + sd.size() / 3, sd.end());
+                    std::fill(noise.begin(), noise.end(), sd[sd.size() / 3]);
+                    slow.assign(N, sd[sd.size() / 3]);
                     noiseInit = true;
                     continue;
+                }
+                // slow spectrum (~0.3 s) against the band floor: what is on air now
+                for (int i = 0; i < N; i++) { slow[i] += 0.03f * (db[i] - slow[i]); }
+                if (++onAirTick >= 100) {
+                    onAirTick = 0;
+                    updateOnAir(slow, center, fs / N, N);
                 }
                 const float trig = settings.trigger;
                 std::vector<char> hot(N, 0);
