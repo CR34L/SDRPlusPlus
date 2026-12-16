@@ -41,6 +41,13 @@
 - Quick select buttons for the demodulator: blue = in use, green = suggestion. A click switches
   and remembers the demodulator for this frequency; it comes back whenever you or the scanner
   tune there, and the previous one when you leave. The scanner's Activity list shows it.
+- **Digital signals**: from the IQ samples of the signal it finds the modulation (2FSK, 4FSK,
+  GMSK/MSK, BPSK, QPSK, pi/4-DQPSK, 8PSK, PSK/QAM, OFDM, chirp, OOK), the symbol rate, the FSK
+  deviation and bursts, and names the systems that match: DMR, P25, NXDN, YSF, M17, dPMR,
+  D-STAR, TETRA, TETRAPOL, POCSAG, FLEX, AIS, ACARS, VDL2, GSM, DAB, DVB-T, LTE, LoRa,
+  Meteor LRPT, radiosondes, wireless M-Bus, ADS-B, ISM remotes and more. It needs about 12 dB
+  above the noise. Hover the result for the raw features. Rules of thumb: it narrows a signal
+  down, it doesn't decode it.
 
 ### TETRA decoder (module "TETRA Demodulator")
 - Built in from [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator) by
@@ -116,6 +123,12 @@ open SDR++.app
 - Schnellwahl-Buttons für den Demodulator: blau = aktiv, grün = Vorschlag. Ein Klick schaltet um
   und merkt sich den Demodulator für diese Frequenz; er kommt wieder, sobald du oder der Scanner
   dorthin abstimmen, und beim Verlassen der vorherige. Die Activity-Liste des Scanners zeigt ihn.
+- **Digitale Signale**: aus den IQ-Daten des Signals bestimmt es Modulation (2FSK, 4FSK, GMSK/MSK,
+  BPSK, QPSK, pi/4-DQPSK, 8PSK, PSK/QAM, OFDM, Chirp, OOK), Symbolrate, FSK-Hub und Bursts und
+  nennt die passenden Systeme: DMR, P25, NXDN, YSF, M17, dPMR, D-STAR, TETRA, TETRAPOL, POCSAG,
+  FLEX, AIS, ACARS, VDL2, GSM, DAB, DVB-T, LTE, LoRa, Meteor LRPT, Radiosonden, Wireless M-Bus,
+  ADS-B, ISM-Fernbedienungen u. a. Braucht etwa 12 dB über dem Rauschen. Mit der Maus über dem
+  Ergebnis erscheinen die Rohwerte. Faustregeln: es grenzt ein Signal ein, es dekodiert nichts.
 
 ### TETRA-Decoder (Modul „TETRA Demodulator“)
 - Eingebaut aus [sdrpp-tetra-demodulator](https://github.com/cropinghigh/sdrpp-tetra-demodulator)

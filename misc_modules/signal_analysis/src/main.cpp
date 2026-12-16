@@ -14,6 +14,11 @@
 #include <map>
 #include <cmath>
 #include "signal_analyzer.h"
+#include "digital_analyzer.h"
+#include <dsp/stream.h>
+#include <dsp/sink/handler_sink.h>
+#include <fstream>
+#include <cstdlib>
 #include "signal_analysis_interface.h"
 
 SDRPP_MOD_INFO{
@@ -27,7 +32,8 @@ SDRPP_MOD_INFO{
 ConfigManager config;
 
 static const char* MODE_NAMES[8] = { "NFM", "WFM", "AM", "DSB", "USB", "CW", "LSB", "RAW" };
-static const double MATCH_TOL = 500.0;  // Hz: a remembered mode applies within this distance
+static const double MATCH_TOL = 500.0;
+static const float MIN_SNR_DIGITAL = 12.0f;  // dB: below this the features are noise  // Hz: a remembered mode applies within this distance
 
 // Looks at the signal on the selected VFO: suggests the modulation, offers quick
 // select buttons for the demodulator and remembers the choice per frequency.
@@ -40,6 +46,11 @@ public:
         loadConfig();
         gui::menu.registerEntry(name, menuHandler, this, NULL);
         core::modComManager.registerInterface("signal_analysis", name, moduleInterfaceHandler, this);
+        // wideband IQ for the digital analysis
+        iqSink.init(&iqStream, iqHandler, this);
+        iqSink.start();
+        sigpath::iqFrontEnd.bindIQStream(&iqStream);
+
         run = true;
         workerThread = std::thread(&SignalAnalysisModule::worker, this);
     }
@@ -47,6 +58,8 @@ public:
     ~SignalAnalysisModule() {
         run = false;
         if (workerThread.joinable()) { workerThread.join(); }
+        sigpath::iqFrontEnd.unbindIQStream(&iqStream);
+        iqSink.stop();
         core::modComManager.unregisterInterface(name);
         gui::menu.removeEntry(name);
     }
@@ -86,6 +99,38 @@ private:
         }
         else {
             ImGui::TextDisabled("%s", r.text.empty() ? "No signal" : r.text.c_str());
+        }
+
+        // digital: modulation, symbol rate, matching systems
+        digital_analyzer::Result d;
+        {
+            std::lock_guard<std::mutex> lck(_this->mtx);
+            d = _this->dig;
+        }
+        if (r.signal && d.valid) {
+            if (d.digital) {
+                char line[160];
+                int k = snprintf(line, sizeof(line), "Digital: %s", d.modulation.c_str());
+                if (d.symbolRate > 0) { k += snprintf(line + k, sizeof(line) - k, ", %.0f Bd", d.symbolRate); }
+                if (d.deviation > 0 && d.modulation.find("FSK") != std::string::npos) { k += snprintf(line + k, sizeof(line) - k, ", +-%.1f kHz", d.deviation / 1000.0); }
+                if (d.bursty) { snprintf(line + k, sizeof(line) - k, ", bursts"); }
+                ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1), "%s", line);
+                if (!d.systems.empty()) {
+                    ImGui::PushTextWrapPos(0);
+                    ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1), "Likely: %s", d.systems.c_str());
+                    ImGui::PopTextWrapPos();
+                }
+                else {
+                    ImGui::TextDisabled("No known system matches");
+                }
+            }
+            else {
+                ImGui::TextDisabled("No digital pattern: analog or unknown");
+            }
+            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", d.details.c_str()); }
+        }
+        else if (r.signal && r.snr < MIN_SNR_DIGITAL) {
+            ImGui::TextDisabled("Too weak for the digital analysis (%.0f dB)", r.snr);
         }
 
         // quick select: demodulator in use blue, suggestion green
@@ -186,6 +231,130 @@ private:
         saveConfig();
     }
 
+    // ---- digital analysis: channelizer on the wideband IQ (DSP thread) ----
+    static void iqHandler(dsp::complex_t* data, int count, void* ctx) {
+        SignalAnalysisModule* _this = (SignalAnalysisModule*)ctx;
+        std::lock_guard<std::mutex> lck(_this->capMtx);
+        if (!_this->capArmed || _this->capReady) { return; }
+        Chan& c = _this->chan;
+        const int nt = (int)c.taps.size();
+        for (int i = 0; i < count; i++) {
+            std::complex<float> v(data[i].re, data[i].im);
+            v *= c.rot;
+            c.rot *= c.step;
+            c.hist[c.pos] = v;
+            c.pos = (c.pos + 1) % nt;
+            if (++c.cnt >= c.D) {
+                c.cnt = 0;
+                std::complex<float> acc(0, 0);
+                for (int k = 0; k < nt; k++) { acc += c.hist[(c.pos + k) % nt] * c.taps[k]; }
+                _this->cap.push_back(acc);
+                if ((int)_this->cap.size() >= _this->capWant) {
+                    _this->capReady = true;
+                    break;
+                }
+            }
+        }
+        c.rot /= std::abs(c.rot);  // keep the oscillator on the unit circle
+    }
+
+    // start a capture of the signal at f with occupied bandwidth width
+    void armCapture(double f, double width) {
+        const double fsIn = sigpath::iqFrontEnd.getEffectiveSamplerate();
+        if (fsIn <= 0) { return; }
+        const double target = std::max(2.5 * width, 25000.0);
+        const int D = std::max(1, (int)(fsIn / target));
+        const double fsOut = fsIn / D;
+        const double cut = std::min(0.45 * fsOut, width * 0.75) / fsIn;  // normalised to fsIn
+        const int nt = std::min(8 * D + 1, 401) | 1;
+        std::vector<float> taps(nt);
+        double sum = 0;
+        for (int k = 0; k < nt; k++) {
+            const double m = k - (nt - 1) / 2.0;
+            const double sinc = m == 0 ? 2 * cut : sin(2 * M_PI * cut * m) / (M_PI * m);
+            const double win = 0.42 - 0.5 * cos(2 * M_PI * k / (nt - 1)) + 0.08 * cos(4 * M_PI * k / (nt - 1));
+            taps[k] = (float)(sinc * win);
+            sum += taps[k];
+        }
+        for (auto& t : taps) { t = (float)(t / sum); }
+        const double offset = f - gui::waterfall.getCenterFrequency();
+
+        std::lock_guard<std::mutex> lck(capMtx);
+        chan.taps = taps;
+        chan.hist.assign(nt, std::complex<float>(0, 0));
+        chan.pos = 0;
+        chan.cnt = 0;
+        chan.D = D;
+        chan.rot = std::complex<float>(1, 0);
+        chan.step = std::polar(1.0f, (float)(-2 * M_PI * offset / fsIn));
+        cap.clear();
+        capWant = std::clamp<int>((int)(fsOut * 0.3), 8192, 131072);
+        capFs = fsOut;
+        capFreq = f;
+        capWidth = width;
+        capReady = false;
+        capArmed = true;
+    }
+
+    // called by the worker: keep a capture going for the current signal, analyse it
+    void digitalStep(const signal_analyzer::Result& r, double f) {
+        auto now = std::chrono::steady_clock::now();
+        if (!r.signal || r.snr < MIN_SNR_DIGITAL || r.width < 500) {
+            std::lock_guard<std::mutex> lck(mtx);
+            dig = digital_analyzer::Result();
+            capArmed = false;
+            return;
+        }
+        bool ready, armed;
+        double cf_, cw;
+        {
+            std::lock_guard<std::mutex> lck(capMtx);
+            ready = capReady;
+            armed = capArmed;
+            cf_ = capFreq;
+            cw = capWidth;
+        }
+        const bool moved = fabs(cf_ - f) > std::max(1000.0, 0.15 * r.width) || fabs(cw - r.width) > std::max(2000.0, 0.3 * r.width);
+        if (!armed || moved) {
+            if (moved) {
+                std::lock_guard<std::mutex> lck(mtx);
+                dig = digital_analyzer::Result();
+            }
+            armCapture(f, r.width);
+            return;
+        }
+        if (!ready || now - lastDigital < std::chrono::milliseconds(700)) { return; }
+        std::vector<std::complex<float>> x;
+        double fs;
+        {
+            std::lock_guard<std::mutex> lck(capMtx);
+            x.swap(cap);
+            fs = capFs;
+        }
+        digital_analyzer::Result d = digital_analyzer::analyze(x, fs, r.width, f);
+        lastDigital = now;
+        {
+            std::lock_guard<std::mutex> lck(mtx);
+            dig = d;
+        }
+        dumpCapture(x, fs, r, d, f);
+        armCapture(f, r.width);
+    }
+
+    // with SDRPP_SIGANA_DUMP=<folder> the last capture per frequency is written there
+    // (cf32 samples + a text file), to look at a signal outside the app
+    void dumpCapture(const std::vector<std::complex<float>>& x, double fs, const signal_analyzer::Result& r, const digital_analyzer::Result& d, double f) {
+        const char* dir = getenv("SDRPP_SIGANA_DUMP");
+        if (!dir || !*dir) { return; }
+        char base[512];
+        snprintf(base, sizeof(base), "%s/sigana_%.0f", dir, std::round(f / 1000.0) * 1000.0);
+        std::ofstream bin(std::string(base) + ".cf32", std::ios::binary);
+        bin.write((const char*)x.data(), x.size() * sizeof(std::complex<float>));
+        std::ofstream txt(std::string(base) + ".txt");
+        txt << "freq " << (long long)f << "\nfs " << fs << "\nwidth " << r.width << "\nsnr " << r.snr << "\nfft " << r.text
+            << "\nmodulation " << d.modulation << "\nrate " << d.symbolRate << "\nsystems " << d.systems << "\ndetails " << d.details << "\n";
+    }
+
     void worker() {
         while (run) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -198,9 +367,14 @@ private:
                 const double bw = gui::waterfall.getBandwidth();
                 const double start = gui::waterfall.getCenterFrequency() - bw / 2.0;
                 signal_analyzer::Result r = signal_analyzer::analyze(rawBuf, start, bw, f);
-                std::lock_guard<std::mutex> lck(mtx);
-                sig = r;
-                sigFreq = f;
+                {
+                    std::lock_guard<std::mutex> lck(mtx);
+                    sig = r;
+                    sigFreq = f;
+                }
+                // the signal sits somewhere around the tuned frequency: centre the
+                // capture on the middle of its occupied band
+                digitalStep(r, r.signal ? r.center : f);
             }
 
             // landed somewhere else: remembered demodulator on, or the previous one back
@@ -252,6 +426,25 @@ private:
     std::vector<float> rawBuf;
     std::map<long long, int> modeMem;
     double lastFreq = 0;
+
+    // digital analysis
+    struct Chan {
+        std::vector<float> taps;
+        std::vector<std::complex<float>> hist;
+        int pos = 0, cnt = 0, D = 1;
+        std::complex<float> rot{ 1, 0 }, step{ 1, 0 };
+    };
+    dsp::stream<dsp::complex_t> iqStream;
+    dsp::sink::Handler<dsp::complex_t> iqSink;
+    std::mutex capMtx;
+    Chan chan;
+    std::vector<std::complex<float>> cap;
+    int capWant = 0;
+    double capFs = 0, capFreq = 0, capWidth = 0;
+    bool capArmed = false, capReady = false;
+    digital_analyzer::Result dig;
+    std::chrono::steady_clock::time_point lastDigital;
+
     bool overrideActive = false;  // a remembered demodulator is switched on
     int savedMode = -1;           // the one before it
 };

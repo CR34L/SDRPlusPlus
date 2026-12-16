@@ -16,7 +16,9 @@ namespace signal_analyzer {
         bool signal = false;   // anything above the noise at all
         int mode = UNKNOWN;    // suggestion
         double width = 0;      // occupied bandwidth in Hz
+        double center = 0;     // middle of the occupied band in Hz
         bool carrier = false;  // strong carrier in the signal
+        float snr = 0;         // peak above the noise in dB
         std::string text;      // short explanation for the menu
     };
 
@@ -61,6 +63,7 @@ namespace signal_analyzer {
             return r;
         }
         r.signal = true;
+        r.snr = grp[peak] - noise;
 
         // occupied band: grow from the peak while above threshold, bridging
         // gaps up to ~1.5 kHz (speech pauses, FM sidebands)
@@ -89,6 +92,7 @@ namespace signal_analyzer {
         // where the tuned frequency sits in the band (0 = low edge, 1 = high edge)
         const double fl = freqOf(left) - groupHz / 2, fr = freqOf(right) + groupHz / 2;
         const double pos = (freq - fl) / std::max(1.0, fr - fl);
+        r.center = (fl + fr) / 2;
 
         char buf[96];
         const double kHz = r.width / 1000.0;
