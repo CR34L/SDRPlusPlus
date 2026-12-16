@@ -27,6 +27,10 @@ ConfigManager config;
 
 // demodulator IDs of the radio module (RadioModule::DemodID, not exported)
 enum { RADIO_DEMOD_NFM = 0, RADIO_DEMOD_WFM = 1, RADIO_DEMOD_AM = 2 };
+// squelch modes and range of the radio module (SquelchMode in demod.h, MIN/MAX_SQUELCH)
+enum { RADIO_SQUELCH_OFF = 0, RADIO_SQUELCH_POWER = 1 };
+static const float SQUELCH_OPEN = -100.0f;
+static const float SQUELCH_SHUT = 0.0f;
 
 // Bands the scanner knows, the same plan as the CR34L UV-K5 firmware, as far as an
 // RTL-SDR (from ~24 MHz) receives them. Step = channel raster, mode/bandwidth =
@@ -155,9 +159,17 @@ private:
 
         ImGui::LeftLabel("Level");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::SliderFloat("##scanner_level", &_this->level, -150.0, 0.0)) {
+        if (ImGui::SliderFloat("##scanner_level", &_this->level, -150.0, 0.0, "%.1f dB")) {
             _this->saveConfig();
         }
+        if (_this->running) {
+            // what the level is compared with, so it can be set by ear and by eye
+            const bool open = _this->measured >= _this->level;
+            ImGui::TextColored(open ? ImVec4(0, 1, 0, 1) : ImVec4(0.6f, 0.6f, 0.6f, 1),
+                               "Signal %.1f dB  |  Noise %.1f dB  %s", _this->measured, _this->noiseFloor, open ? "OPEN" : "muted");
+        }
+        SmGui::Hint("The level is the squelch while scanning: below it the audio is muted, above it you hear the signal. Put it just above the noise.\n"
+                    "Der Pegel ist beim Scannen die Rauschsperre: darunter ist der Ton stumm, darüber hörst du das Signal. Knapp über das Rauschen stellen.");
 
         if (ImGui::Checkbox(("Record transmissions##scanner_rec_" + _this->name).c_str(), &_this->recordEnabled)) {
             if (!_this->recordEnabled) { _this->recordStop(); }
@@ -326,6 +338,7 @@ private:
         if (workerThread.joinable()) { workerThread.join(); }
         if (!ensureSource()) { return; }
         if (bandId > 0 && bandId <= BAND_COUNT) { setRadioMode(BANDS[bandId - 1]); }
+        squelchTakeOver();
         listFreqs.clear();
         for (const auto& a : activity) { listFreqs.push_back(a.freq); }
         std::sort(listFreqs.begin(), listFreqs.end());
@@ -386,6 +399,7 @@ private:
         }
         autoLevelPending = true;
         if (bandId > 0 && bandId <= BAND_COUNT) { setRadioMode(BANDS[bandId - 1]); }
+        squelchTakeOver();
         listMode = false;
         current = startFreq;
         receiving = false;
@@ -399,6 +413,7 @@ private:
         if (workerThread.joinable()) {
             workerThread.join();
         }
+        squelchRestore();
         recordStop();
         receiving = false;
     }
@@ -409,6 +424,43 @@ private:
         running = false;
         recordStop();
         receiving = false;
+        squelchRestore();
+    }
+
+    bool radioVfo(std::string& vfo) {
+        vfo = gui::waterfall.selectedVFO;
+        return !vfo.empty() && core::modComManager.interfaceExists(vfo) && core::modComManager.getModuleName(vfo) == "radio";
+    }
+
+    // while scanning the scanner opens and shuts the radio's squelch itself, so the
+    // scanner level is what decides what is heard; the user's setting comes back on stop
+    void squelchTakeOver() {
+        std::string vfo;
+        if (squelchTaken || !radioVfo(vfo)) { return; }
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_SQUELCH_MODE, NULL, &savedSqMode);
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_SQUELCH_LEVEL, NULL, &savedSqLevel);
+        int mode = RADIO_SQUELCH_POWER;
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_SQUELCH_MODE, &mode, NULL);
+        squelchTaken = true;
+        gateOpen = true;  // force the first gate() call through
+        gate(false);
+    }
+
+    void squelchRestore() {
+        std::string vfo;
+        if (!squelchTaken) { return; }
+        squelchTaken = false;
+        if (!radioVfo(vfo)) { return; }
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_SQUELCH_MODE, &savedSqMode, NULL);
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_SQUELCH_LEVEL, &savedSqLevel, NULL);
+    }
+
+    void gate(bool open) {
+        std::string vfo;
+        if (!squelchTaken || open == gateOpen || !radioVfo(vfo)) { return; }
+        gateOpen = open;
+        float lvl = open ? SQUELCH_OPEN : SQUELCH_SHUT;
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_SQUELCH_LEVEL, &lvl, NULL);
     }
 
     // switch between receiving and searching; logs the hit and starts/stops recording
@@ -517,11 +569,16 @@ private:
                     if (hi - lo > 16) {
                         std::vector<float> bins(data + lo, data + hi + 1);
                         std::nth_element(bins.begin(), bins.begin() + bins.size() / 2, bins.end());
-                        level = std::clamp<float>(bins[bins.size() / 2] + AUTO_LEVEL_MARGIN, -150.0f, 0.0f);
+                        noiseFloor = bins[bins.size() / 2];
+                        level = std::clamp<float>(noiseFloor + AUTO_LEVEL_MARGIN, -150.0f, 0.0f);
                         autoLevelPending = false;
                         saveConfig();
                     }
                 }
+
+                // level on the current channel: shown in the menu, and it opens the audio
+                measured = getMaxLevel(data, current, vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth);
+                gate(receiving && measured >= level);
 
                 if (receiving) {
                     float maxLevel = getMaxLevel(data, current, vfoWidth, dataWidth, wfStart, wfWidth);
@@ -587,6 +644,7 @@ private:
             }
         }
         recordStop();
+        squelchRestore();
     }
 
     void listNext(std::chrono::time_point<std::chrono::high_resolution_clock> now) {
@@ -699,7 +757,13 @@ private:
     bool scanUp = true;
     bool reverseLock = false;
     bool autoLevelPending = false;
-    std::string statusMsg;          // why the scan did not start / ended  // set the level from the noise at the next FFT
+    std::string statusMsg;          // why the scan did not start / ended
+    float measured = -150.0f;       // level on the current channel (menu readout)
+    float noiseFloor = -150.0f;     // from the auto level at start
+    bool squelchTaken = false;      // radio squelch driven by the scanner
+    bool gateOpen = false;
+    int savedSqMode = RADIO_SQUELCH_OFF;
+    float savedSqLevel = SQUELCH_OPEN;  // set the level from the noise at the next FFT
     bool listMode = false;          // scanning the activity list instead of the band
     std::vector<double> listFreqs;  // snapshot of the list being scanned, sorted
     int listIdx = 0;
