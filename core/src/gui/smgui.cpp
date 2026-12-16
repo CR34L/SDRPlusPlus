@@ -474,6 +474,10 @@ namespace SmGui {
         if (rdl) { rdl->pushStep(DRAW_STEP_SAME_LINE, false); }
     }
 
+    void Tooltip(const char* text) {
+        if (!serverMode && ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", text); }
+    }
+
     void BeginDisabled() {
         if (!serverMode) { style::beginDisabled(); return; }
         if (rdl) { rdl->pushStep(DRAW_STEP_BEGIN_DISABLED, false); }

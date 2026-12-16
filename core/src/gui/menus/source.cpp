@@ -307,12 +307,18 @@ namespace sourcemenu {
             core::configManager.conf["iqCorrection"] = iqCorrection;
             core::configManager.release(true);
         }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Removes the spike (DC offset) in the middle of the spectrum that\nsticks like the RTL-SDR show. Recommended: on.");
+        }
 
         if (ImGui::Checkbox("Invert IQ##_sdrpp_inv_iq", &invertIQ)) {
             sigpath::iqFrontEnd.setInvertIQ(invertIQ);
             core::configManager.acquire();
             core::configManager.conf["invertIQ"] = invertIQ;
             core::configManager.release(true);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Mirrors the spectrum (swaps I and Q). Only needed for hardware that\ndelivers a mirrored spectrum; keep it off for the RTL-SDR.");
         }
 
         ImGui::LeftLabel("Offset mode");

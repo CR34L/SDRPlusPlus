@@ -247,7 +247,7 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["showWaterfall"] = true;
     defConfig["source"] = "";
     defConfig["decimation"] = 1;
-    defConfig["iqCorrection"] = false;
+    defConfig["iqCorrection"] = true;  // removes the DC spike of RTL-SDR and similar sticks
     defConfig["invertIQ"] = false;
 
     defConfig["streams"]["Radio"]["muted"] = false;
