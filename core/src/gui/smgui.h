@@ -112,8 +112,8 @@ namespace SmGui {
     // Format functions
     void FillWidth();
     void SameLine();
-    // Explain the previous item when hovered (local UI only; nothing in server mode)
-    void Tooltip(const char* text);
+    // Small dimmed subtitle below the previous item (local UI only; nothing in server mode)
+    void Hint(const char* text);
     void BeginDisabled();
     void EndDisabled();
 

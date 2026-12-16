@@ -4,6 +4,7 @@
 #include <core.h>
 #include <gui/main_window.h>
 #include <gui/style.h>
+#include <gui/smgui.h>
 #include <signal_path/signal_path.h>
 #include <utils/optionlist.h>
 #include <gui/dialogs/dialog_box.h>
@@ -307,9 +308,7 @@ namespace sourcemenu {
             core::configManager.conf["iqCorrection"] = iqCorrection;
             core::configManager.release(true);
         }
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Removes the spike (DC offset) in the middle of the spectrum that\nsticks like the RTL-SDR show. Recommended: on.");
-        }
+        SmGui::Hint("Removes the spike in the middle of the spectrum that RTL sticks always show.\nEntfernt die Spitze in der Mitte des Spektrums, die RTL-Sticks immer zeigen.");
 
         if (ImGui::Checkbox("Invert IQ##_sdrpp_inv_iq", &invertIQ)) {
             sigpath::iqFrontEnd.setInvertIQ(invertIQ);
@@ -317,9 +316,7 @@ namespace sourcemenu {
             core::configManager.conf["invertIQ"] = invertIQ;
             core::configManager.release(true);
         }
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Mirrors the spectrum (swaps I and Q). Only needed for hardware that\ndelivers a mirrored spectrum; keep it off for the RTL-SDR.");
-        }
+        SmGui::Hint("Mirrors the spectrum. Only needed for special hardware, never for the RTL-SDR.\nSpiegelt das Spektrum. Nur für spezielle Hardware nötig, nie beim RTL-SDR.");
 
         ImGui::LeftLabel("Offset mode");
         ImGui::SetNextItemWidth(itemWidth - ImGui::GetCursorPosX() - 2.0f*(lineHeight + 1.5f*spacing));

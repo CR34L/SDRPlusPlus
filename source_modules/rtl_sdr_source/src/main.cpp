@@ -487,7 +487,7 @@ private:
                 config.release(true);
             }
         }
-        SmGui::Tooltip("Sends 4.5 V up the antenna cable to power an external preamplifier (LNA).\nKeep it off unless such an LNA is connected: it can harm antennas or\nequipment that short the cable for DC.");
+        SmGui::Hint("Powers an external preamp (LNA) with 4.5 V over the antenna cable. Without a preamp it can damage antennas or equipment.\nVersorgt einen externen Vorverstärker mit 4,5 V über das Antennenkabel. Ohne Vorverstärker kann das Antennen oder Geräte beschädigen.");
 
         if (SmGui::Checkbox(CONCAT("Offset Tuning##_rtlsdr_rtl_ofs_", _this->name), &_this->offsetTuning)) {
             if (_this->running) {
@@ -499,7 +499,7 @@ private:
                 config.release(true);
             }
         }
-        SmGui::Tooltip("Only for old E4000 tuners: moves the zero-frequency spike away.\nNo effect on the usual R820T/R828D sticks - keep it off.");
+        SmGui::Hint("Only for old E4000 tuners. No effect on the usual R820T/R828D sticks.\nNur für alte E4000-Tuner. Auf den üblichen R820T/R828D-Sticks wirkt es nicht.");
 
         if (SmGui::Checkbox(CONCAT("RTL AGC##_rtlsdr_rtl_agc_", _this->name), &_this->rtlAgc)) {
             if (_this->running) {
@@ -511,7 +511,7 @@ private:
                 config.release(true);
             }
         }
-        SmGui::Tooltip("Digital gain inside the RTL2832 chip. Raises signals and noise alike\nand can cause overload with strong stations - usually best off.");
+        SmGui::Hint("Digital gain in the chip. Raises signal and noise alike and overloads with strong stations.\nDigitale Verstärkung im Chip. Hebt Signal und Rauschen gleichermaßen an und übersteuert bei starken Sendern.");
 
         SmGui::ForceSync();
         if (SmGui::Checkbox(CONCAT("Tuner AGC##_rtlsdr_tuner_agc_", _this->name), &_this->tunerAgc)) {
@@ -530,7 +530,7 @@ private:
                 config.release(true);
             }
         }
-        SmGui::Tooltip("Lets the tuner choose its gain automatically (the gain slider is then\ninactive). Off = you set the gain; start high and lower it if strong\nstations cause interference.");
+        SmGui::Hint("Automatic gain. Off: the gain starts at full; lower it if strong stations cause interference.\nAutomatische Verstärkung. Aus: der Gain startet auf voll; bei Störungen durch starke Sender herunterregeln.");
     }
 
     void worker() {
