@@ -11,6 +11,8 @@
 #include <recorder_interface.h>
 #include <frequency_manager_interface.h>
 #include <chrono>
+#include <map>
+#include "signal_analyzer.h"
 #include <ctime>
 #include <vector>
 #include <algorithm>
@@ -69,6 +71,7 @@ static const int MAX_ACTIVITY = 100;
 enum { RESUME_TIME = 0, RESUME_SILENCE = 1 };
 static inline float BTN_H() { return ImGui::GetFrameHeight() * 1.8f; }  // big, easy to hit
 static const int STOP_BACK_MS = 5000;  // Stop this soon after a signal: go back to it
+static const char* MODE_NAMES[8] = { "NFM", "WFM", "AM", "DSB", "USB", "CW", "LSB", "RAW" };
 static const float NOISE_MARGIN = 3.0f;       // dB above the noise for the Noise button
 static const float AUTO_LEVEL_MARGIN = 10.0f;  // dB above the noise floor
 
@@ -298,6 +301,7 @@ private:
             }
         }
 
+        _this->drawSignal(menuWidth);
         _this->drawActivity(menuWidth);
         _this->drawBlacklist(menuWidth);
     }
@@ -310,8 +314,9 @@ private:
             ImGui::TextDisabled("Nothing heard yet");
             return;
         }
-        if (ImGui::BeginTable(("scanner_act_tbl_" + name).c_str(), 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
+        if (ImGui::BeginTable(("scanner_act_tbl_" + name).c_str(), 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
             ImGui::TableSetupColumn("MHz");
+            ImGui::TableSetupColumn("Mode");
             ImGui::TableSetupColumn("Hits");
             ImGui::TableSetupColumn("Last");
             ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
@@ -337,12 +342,17 @@ private:
                     ImGui::EndPopup();
                 }
                 ImGui::TableSetColumnIndex(1);
-                ImGui::Text("%d", a.count);
+                {
+                    int rm = rememberedMode(a.freq);
+                    ImGui::TextUnformatted(rm >= 0 ? MODE_NAMES[rm] : "");
+                }
                 ImGui::TableSetColumnIndex(2);
+                ImGui::Text("%d", a.count);
+                ImGui::TableSetColumnIndex(3);
                 char t[16];
                 strftime(t, sizeof(t), "%H:%M:%S", localtime(&a.last));
                 ImGui::TextUnformatted(t);
-                ImGui::TableSetColumnIndex(3);
+                ImGui::TableSetColumnIndex(4);
                 snprintf(label, sizeof(label), "x##scanner_act_rm_%d", i);
                 if (ImGui::SmallButton(label)) { remove = i; }  // refine: drop what isn't wanted
             }
@@ -361,6 +371,114 @@ private:
             if (listMode) { stopLocked(); }
             activity.clear();
         }
+    }
+
+    // signal analyzer + demodulator quick select; the choice is remembered per frequency
+    void drawSignal(float menuWidth) {
+        if (!ImGui::CollapsingHeader(("Signal###scanner_sig_" + name).c_str(), ImGuiTreeNodeFlags_DefaultOpen)) { return; }
+        signal_analyzer::Result r;
+        double f;
+        {
+            std::lock_guard<std::mutex> lck(scanMtx);
+            r = sig;
+            f = sigFreq;
+        }
+        std::string vfo;
+        int curMode = -1;
+        if (radioVfo(vfo)) { core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_MODE, NULL, &curMode); }
+        if (f == 0 || !gui::mainWindow.isPlaying()) {
+            ImGui::TextDisabled("Start the source to analyse signals");
+            return;
+        }
+        ImGui::Text("%.4f MHz", f / 1e6);
+        if (r.signal) {
+            ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.6f, 1), "%s", r.text.c_str());
+            if (r.mode >= 0) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("-> %s", MODE_NAMES[r.mode]);
+            }
+        }
+        else {
+            ImGui::TextDisabled("%s", r.text.empty() ? "No signal" : r.text.c_str());
+        }
+
+        // quick select: current mode blue, the suggestion green
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float w = (menuWidth - 3 * gap) / 4.0f;
+        static const int ORDER[8] = { signal_analyzer::NFM, signal_analyzer::WFM, signal_analyzer::AM, signal_analyzer::DSB,
+                                      signal_analyzer::USB, signal_analyzer::LSB, signal_analyzer::CW, signal_analyzer::RAW };
+        for (int k = 0; k < 8; k++) {
+            const int md = ORDER[k];
+            if (k % 4) { ImGui::SameLine(0, gap); }
+            int colors = 0;
+            if (md == curMode) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.42f, 0.78f, 1.0f));
+                colors = 1;
+            }
+            else if (r.signal && md == r.mode) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.13f, 0.52f, 0.25f, 1.0f));
+                colors = 1;
+            }
+            char lbl[48];
+            snprintf(lbl, sizeof(lbl), "%s##scanner_mode_%d_%s", MODE_NAMES[md], md, name.c_str());
+            if (ImGui::Button(lbl, ImVec2(w, BTN_H() * 0.8f))) {
+                setMode(md);
+                std::lock_guard<std::mutex> lck(scanMtx);
+                rememberMode(f, md);
+                modeOverride = receiving;  // while receiving: back to the band mode when the scan goes on
+            }
+            ImGui::PopStyleColor(colors);
+        }
+        int rm = rememberedMode(f);
+        if (rm >= 0) {
+            ImGui::TextDisabled("Saved for this frequency: %s", MODE_NAMES[rm]);
+            ImGui::SameLine();
+            if (ImGui::SmallButton(("forget##scanner_mode_forget_" + name).c_str())) {
+                std::lock_guard<std::mutex> lck(scanMtx);
+                forgetMode(f);
+            }
+        }
+        SmGui::Hint("Green = what the signal looks like, blue = demodulator in use. A click switches and remembers it for this frequency.\n"
+                    "Grün = wonach das Signal aussieht, blau = aktiver Demodulator. Ein Klick schaltet um und merkt es sich für diese Frequenz.");
+    }
+
+    void setMode(int md) {
+        std::string vfo;
+        if (!radioVfo(vfo)) { return; }
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_MODE, &md, NULL);
+    }
+
+    // remembered demodulators, keyed by frequency in 100 Hz
+    static long long modeKey(double f) { return std::llround(f / 100.0); }
+
+    int rememberedMode(double f) {
+        const double tol = std::max(interval * 0.5, 500.0);
+        auto it = modeMem.lower_bound(modeKey(f - tol));
+        if (it != modeMem.end() && fabs(it->first * 100.0 - f) <= tol) { return it->second; }
+        return -1;
+    }
+
+    void rememberMode(double f, int md) {
+        forgetMode(f);
+        modeMem[modeKey(f)] = md;
+        saveConfig();
+    }
+
+    void forgetMode(double f) {
+        const double tol = std::max(interval * 0.5, 500.0);
+        for (auto it = modeMem.begin(); it != modeMem.end();) {
+            if (fabs(it->first * 100.0 - f) <= tol) { it = modeMem.erase(it); } else { ++it; }
+        }
+        saveConfig();
+    }
+
+    // run the analyzer on the newest full-resolution FFT (caller holds scanMtx)
+    void analyzeAt(double f) {
+        if (!gui::waterfall.copyRawFFT(rawBuf)) { return; }
+        const double bw = gui::waterfall.getBandwidth();
+        const double start = gui::waterfall.getCenterFrequency() - bw / 2.0;
+        sig = signal_analyzer::analyze(rawBuf, start, bw, f);
+        sigFreq = f;
     }
 
     // band of a frequency: its list name in the frequency manager
@@ -727,10 +845,19 @@ private:
         if (on) {
             receiveStartTime = std::chrono::high_resolution_clock::now();
             logActivity(current);
+            int rm = rememberedMode(current);
+            if (rm >= 0) {
+                setMode(rm);
+                modeOverride = true;
+            }
             recordStart();
         }
         else {
             recordStop();
+            if (modeOverride) {
+                modeOverride = false;
+                if (bandId > 0 && bandId <= BAND_COUNT) { setRadioMode(BANDS[bandId - 1]); }
+            }
             // go on in scan direction: searching backwards first would find the
             // signal just left (a carrier) again at once
             reverseLock = true;
@@ -858,6 +985,7 @@ private:
                 // level on the current channel: shown in the menu, and it opens the audio
                 measured = getMaxLevel(data, current, vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth);
                 gate(receiving && measured >= level);
+                if (receiving) { analyzeAt(current); }
 
                 if (receiving) {
                     float maxLevel = getMaxLevel(data, current, vfoWidth, dataWidth, wfStart, wfWidth);
@@ -949,6 +1077,16 @@ private:
             measured = getMaxLevel(data, vfoFreq(), vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth);
             gui::waterfall.releaseLatestFFT();
             gate(measured >= level);
+            double f = vfoFreq();
+            analyzeAt(f);
+            // tuned somewhere with a remembered demodulator: switch to it
+            if (fabs(f - lastMonFreq) > 1.0) {
+                lastMonFreq = f;
+                int rm = rememberedMode(f);
+                int cur = -1;
+                core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_MODE, NULL, &cur);
+                if (rm >= 0 && rm != cur) { setMode(rm); }
+            }
         }
     }
 
@@ -1024,6 +1162,11 @@ private:
             if (c.contains("resumeMode")) { resumeMode = std::clamp<int>(c["resumeMode"], 0, 1); }
             if (c.contains("resumeSec")) { resumeSec = std::clamp<int>(c["resumeSec"], 1, 60); }
             if (c.contains("record")) { recordEnabled = c["record"]; }
+            if (c.contains("modes")) {
+                for (auto& e : c["modes"]) {
+                    if (e.is_array() && e.size() == 2) { modeMem[(long long)e[0]] = std::clamp<int>(e[1], 0, 7); }
+                }
+            }
             if (c.contains("blacklist")) {
                 for (auto& f : c["blacklist"]) { blacklist.push_back(f); }
             }
@@ -1050,6 +1193,9 @@ private:
         c["record"] = recordEnabled;
         c["blacklist"] = blacklist;
         c.erase("scratchpad");
+        json jm = json::array();
+        for (auto& [k, md] : modeMem) { jm.push_back({ k, md }); }
+        c["modes"] = jm;
         config.release(true);
     }
 
@@ -1097,6 +1243,12 @@ private:
     std::chrono::time_point<std::chrono::high_resolution_clock> receiveStartTime;
     std::thread workerThread;
     std::thread monitorThread;
+    signal_analyzer::Result sig;    // analysis of the signal at sigFreq
+    double sigFreq = 0;
+    std::vector<float> rawBuf;
+    std::map<long long, int> modeMem;  // remembered demodulator per frequency (key: Hz/100)
+    bool modeOverride = false;      // a remembered mode is active while receiving
+    double lastMonFreq = 0;
     EventHandler<ImGui::WaterFall::FFTRedrawArgs> fftRedrawHandler;      // squelch by level while not scanning
     bool monitorRun = false;
     std::mutex scanMtx;

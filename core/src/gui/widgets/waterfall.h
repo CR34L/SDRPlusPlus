@@ -150,6 +150,9 @@ namespace ImGui {
 
         float* acquireLatestFFT(int& width);
         void releaseLatestFFT();
+        // copy of the newest FFT line at full resolution (whole bandwidth, low to
+        // high, dB), e.g. for signal analysis; false if there is none yet
+        bool copyRawFFT(std::vector<float>& out);
 
         bool centerFreqMoved = false;
         bool vfoFreqChanged = false;

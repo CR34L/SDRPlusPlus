@@ -1203,6 +1203,14 @@ namespace ImGui {
         snrSmoothingBeta = 1.0f - speed;
     }
 
+    bool WaterFall::copyRawFFT(std::vector<float>& out) {
+        std::lock_guard<std::recursive_mutex> lck(buf_mtx);
+        if (rawFFTs == NULL || rawFFTSize <= 0 || fftLines == 0) { return false; }
+        float* line = waterfallVisible ? &rawFFTs[currentFFTLine * rawFFTSize] : rawFFTs;
+        out.assign(line, line + rawFFTSize);
+        return true;
+    }
+
     float* WaterFall::acquireLatestFFT(int& width) {
         latestFFTMtx.lock();
         if (!latestFFT) {

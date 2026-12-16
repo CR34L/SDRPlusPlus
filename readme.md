@@ -28,6 +28,11 @@
   **Scan list** scans only these frequencies, so the list can be refined pass by pass.
   Right click: Tune here, *Save to Frequency Manager* (into a list named after the band,
   with mode and bandwidth), Copy frequency, Block frequency, Remove.
+- **Signal** (analyzer): guesses the modulation of the signal you are on from the spectrum
+  (occupied bandwidth, carrier, position): NFM, WFM, AM, USB/LSB, CW. Quick select buttons for
+  the demodulator: blue = in use, green = suggestion. A click switches and remembers the
+  demodulator for this frequency; it comes back whenever the scan stops there or you tune there,
+  and Activity shows it. A rule of thumb, not a decoder.
 - **Record transmissions**: records every received transmission with the Recorder.
 - While receiving: **Block** (red) and **Save** (green, into the band's list in the Frequency
   Manager) in one row; stopped, **Save** stores the tuned frequency.
@@ -81,6 +86,11 @@ open SDR++.app
   dorthin ab. **Scan list** scannt nur diese Frequenzen, so lässt sich die Liste Runde für Runde
   verfeinern. Rechtsklick: Tune here, *Save to Frequency Manager* (in eine Liste mit dem Bandnamen,
   mit Modus und Bandbreite), Copy frequency, Block frequency, Remove.
+- **Signal** (Analyzer): schätzt aus dem Spektrum die Modulation des Signals, auf dem du stehst
+  (belegte Bandbreite, Träger, Lage): NFM, WFM, AM, USB/LSB, CW. Schnellwahl-Buttons für den
+  Demodulator: blau = aktiv, grün = Vorschlag. Ein Klick schaltet um und merkt sich den
+  Demodulator für diese Frequenz; er kommt wieder, sobald der Scan dort hält oder du dorthin
+  abstimmst, und steht in der Activity-Liste. Eine Faustregel, kein Decoder.
 - **Record transmissions**: nimmt jede empfangene Aussendung mit dem Recorder auf.
 - Beim Empfang: **Block** (rot) und **Save** (grün, in die Bandliste des Frequency Managers) in
   einer Zeile; im Stand speichert **Save** die eingestellte Frequenz.
