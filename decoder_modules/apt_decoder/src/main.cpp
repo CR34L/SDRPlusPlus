@@ -51,7 +51,7 @@ public:
         sink.start();
 
         loadConfig();
-        gui::menu.registerEntry(name, menuHandler, this, NULL);
+        gui::menu.registerEntry(name, menuHandler, this, this);
     }
 
     ~AptDecoderModule() {

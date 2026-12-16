@@ -86,7 +86,7 @@ public:
         }
 
         loadConfig();
-        gui::menu.registerEntry(name, menuHandler, this, NULL);
+        gui::menu.registerEntry(name, menuHandler, this, this);
     }
 
     ~SatImageryModule() {
@@ -174,6 +174,15 @@ private:
 
     static void menuHandler(void* ctx) {
         SatImageryModule* _this = (SatImageryModule*)ctx;
+        // Turned off with the menu checkbox: no fetching, no window, nothing to draw
+        if (!_this->enabled) {
+            ImGui::TextDisabled("Off - tick the box in the header to turn it on.");
+            return;
+        }
+        drawMenu(_this);
+    }
+
+    static void drawMenu(SatImageryModule* _this) {
         float menuWidth = ImGui::GetContentRegionAvail().x;
 
         ImGui::LeftLabel("Source");

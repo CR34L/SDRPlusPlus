@@ -85,14 +85,7 @@ public:
         states.resize(NUM_SATS);
         loadConfig();
         loadTleCache();
-        gui::menu.registerEntry(name, menuHandler, this, NULL);
-
-        // on first start (or if the cache is stale), fetch TLEs once so the table
-        // is populated without the user having to press the button
-        bool anyTle = false;
-        for (auto& s : states) { anyTle |= s.haveTle; }
-        double age = (double)time(NULL) - lastTleFetch;
-        if (!anyTle || age > 2.0 * 86400.0) { startTleFetch(); }
+        gui::menu.registerEntry(name, menuHandler, this, this);
     }
 
     ~SatPredictModule() {
@@ -336,6 +329,24 @@ private:
 
     static void menuHandler(void* ctx) {
         SatPredictModule* _this = (SatPredictModule*)ctx;
+        // Turned off with the menu checkbox: no fetching, no window, nothing to draw
+        if (!_this->enabled) {
+            ImGui::TextDisabled("Off - tick the box in the header to turn it on.");
+            return;
+        }
+        drawMenu(_this);
+    }
+
+    static void drawMenu(SatPredictModule* _this) {
+        // on first draw while enabled (or if the cache is stale), fetch TLEs once so the
+        // table is populated without the user having to press the button
+        if (!_this->startupTleChecked) {
+            _this->startupTleChecked = true;
+            bool anyTle = false;
+            for (auto& s : _this->states) { anyTle |= s.haveTle; }
+            double age = (double)time(NULL) - _this->lastTleFetch;
+            if (!anyTle || age > 2.0 * 86400.0) { _this->startTleFetch(); }
+        }
         float menuWidth = ImGui::GetContentRegionAvail().x;
 
         // observer location
@@ -471,6 +482,7 @@ private:
     double lastTleFetch = 0;
     double lastCompute = 0;
     bool needCompute = true;
+    bool startupTleChecked = false;
 };
 
 MOD_EXPORT void _INIT_() {
