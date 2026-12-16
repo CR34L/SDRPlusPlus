@@ -103,6 +103,12 @@ public:
     }
 
 private:
+    struct PadEntry {
+        double freq;
+        char note[48];
+        std::string saved;
+    };
+
     struct Activity {
         double freq;
         int count;
@@ -256,6 +262,7 @@ private:
         }
 
         _this->drawActivity(menuWidth);
+        _this->drawPad();
         _this->drawBlacklist(menuWidth);
     }
 
@@ -282,6 +289,17 @@ private:
                 char label[64];
                 snprintf(label, sizeof(label), "%.4f##scanner_act_%.0f", a.freq / 1e6, a.freq);
                 if (ImGui::Selectable(label, false, ImGuiSelectableFlags_SpanAllColumns)) { tuneTo = a.freq; }
+                // right click: what to do with this frequency
+                if (ImGui::BeginPopupContextItem()) {
+                    ImGui::TextDisabled("%.4f MHz", a.freq / 1e6);
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Tune here")) { tuneTo = a.freq; }
+                    if (ImGui::MenuItem("Save to scratchpad")) { saveToPad(a.freq); }
+                    if (ImGui::MenuItem("Copy frequency")) { copyFreq(a.freq); }
+                    if (ImGui::MenuItem("Block frequency")) { blockFreq(a.freq); }
+                    if (ImGui::MenuItem("Remove from list")) { remove = i; }
+                    ImGui::EndPopup();
+                }
                 ImGui::TableSetColumnIndex(1);
                 ImGui::Text("%d", a.count);
                 ImGui::TableSetColumnIndex(2);
@@ -307,6 +325,94 @@ private:
             if (listMode) { stopLocked(); }
             activity.clear();
         }
+    }
+
+    // scratchpad: frequencies the user kept, saved across restarts
+    void drawPad() {
+        std::lock_guard<std::mutex> lck(scanMtx);
+        if (!ImGui::CollapsingHeader(("Scratchpad (" + std::to_string(pad.size()) + ")##scanner_pad_" + name).c_str())) { return; }
+        if (pad.empty()) {
+            ImGui::TextDisabled("Empty - right click an activity entry to save it");
+            return;
+        }
+        double tuneTo = 0;
+        int remove = -1;
+        if (ImGui::BeginTable(("scanner_pad_tbl_" + name).c_str(), 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders)) {
+            ImGui::TableSetupColumn("MHz");
+            ImGui::TableSetupColumn("Note");
+            ImGui::TableSetupColumn("Saved");
+            ImGui::TableHeadersRow();
+            for (int i = 0; i < (int)pad.size(); i++) {
+                PadEntry& e = pad[i];
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                char label[64];
+                snprintf(label, sizeof(label), "%.4f##scanner_pad_%d", e.freq / 1e6, i);
+                if (ImGui::Selectable(label, false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowItemOverlap)) { tuneTo = e.freq; }
+                if (ImGui::BeginPopupContextItem()) {
+                    ImGui::TextDisabled("%.4f MHz", e.freq / 1e6);
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Tune here")) { tuneTo = e.freq; }
+                    if (ImGui::MenuItem("Copy frequency")) { copyFreq(e.freq); }
+                    if (ImGui::MenuItem("Delete")) { remove = i; }
+                    ImGui::EndPopup();
+                }
+                ImGui::TableSetColumnIndex(1);
+                char nid[48];
+                snprintf(nid, sizeof(nid), "##scanner_pad_note_%d", i);
+                ImGui::SetNextItemWidth(-1);
+                ImGui::InputText(nid, e.note, sizeof(e.note));
+                if (ImGui::IsItemDeactivatedAfterEdit()) { saveConfig(); }
+                ImGui::TableSetColumnIndex(2);
+                ImGui::TextUnformatted(e.saved.c_str());
+            }
+            ImGui::EndTable();
+        }
+        if (remove >= 0) {
+            pad.erase(pad.begin() + remove);
+            saveConfig();
+        }
+        if (tuneTo != 0) {
+            if (running) { stopLocked(); }
+            if (!gui::waterfall.selectedVFO.empty()) { tuner::normalTuning(gui::waterfall.selectedVFO, tuneTo); }
+        }
+    }
+
+    void saveToPad(double freq) {
+        for (const auto& e : pad) {
+            if (fabs(e.freq - freq) < 1.0) { return; }  // already there
+        }
+        PadEntry e{};
+        e.freq = freq;
+        // the band name as a first note, editable in the scratchpad
+        for (int i = 0; i < BAND_COUNT; i++) {
+            if (freq >= BANDS[i].start && freq < BANDS[i].stop) { snprintf(e.note, sizeof(e.note), "%s", BANDS[i].name); break; }
+        }
+        time_t now = time(nullptr);
+        char t[32];
+        strftime(t, sizeof(t), "%d.%m. %H:%M", localtime(&now));
+        e.saved = t;
+        pad.push_back(e);
+        saveConfig();
+    }
+
+    void copyFreq(double freq) {
+        char t[32];
+        snprintf(t, sizeof(t), "%.0f", freq);
+        ImGui::SetClipboardText(t);
+    }
+
+    void blockFreq(double freq) {
+        if (!isBlockedList(freq)) { blacklist.push_back(freq); }
+        if (receiving && fabs(current - freq) < interval / 2.0) { setReceiving(false); }
+        saveConfig();
+    }
+
+    bool isBlockedList(double freq) {
+        for (double b : blacklist) {
+            if (fabs(b - freq) < interval / 2.0) { return true; }
+        }
+        return false;
     }
 
     void drawBlacklist(float menuWidth) {
@@ -779,6 +885,15 @@ private:
             if (c.contains("resumeMode")) { resumeMode = std::clamp<int>(c["resumeMode"], 0, 1); }
             if (c.contains("resumeSec")) { resumeSec = std::clamp<int>(c["resumeSec"], 1, 60); }
             if (c.contains("record")) { recordEnabled = c["record"]; }
+            if (c.contains("scratchpad")) {
+                for (auto& j : c["scratchpad"]) {
+                    PadEntry e{};
+                    e.freq = j.value("freq", 0.0);
+                    snprintf(e.note, sizeof(e.note), "%s", j.value("note", std::string()).c_str());
+                    e.saved = j.value("saved", std::string());
+                    if (e.freq > 0) { pad.push_back(e); }
+                }
+            }
             if (c.contains("blacklist")) {
                 for (auto& f : c["blacklist"]) { blacklist.push_back(f); }
             }
@@ -804,6 +919,9 @@ private:
         c["resumeMode"] = resumeMode;
         c["record"] = recordEnabled;
         c["blacklist"] = blacklist;
+        json jp = json::array();
+        for (const auto& e : pad) { jp.push_back({ { "freq", e.freq }, { "note", std::string(e.note) }, { "saved", e.saved } }); }
+        c["scratchpad"] = jp;
         config.release(true);
     }
 
@@ -844,6 +962,7 @@ private:
     int listIdx = 0;
     std::vector<Activity> activity; // temporary: RAM only, empty after a restart
     std::vector<double> blacklist;
+    std::vector<PadEntry> pad;      // scratchpad, saved in the config
     std::chrono::time_point<std::chrono::high_resolution_clock> lastSignalTime;
     std::chrono::time_point<std::chrono::high_resolution_clock> lastTuneTime;
     std::chrono::time_point<std::chrono::high_resolution_clock> receiveStartTime;
