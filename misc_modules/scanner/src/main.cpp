@@ -82,11 +82,17 @@ public:
 
         loadConfig();
         gui::menu.registerEntry(name, menuHandler, this, NULL);
+        monitorRun = true;
+        monitorThread = std::thread(&ScannerModule::monitor, this);
     }
 
     ~ScannerModule() {
         gui::menu.removeEntry(name);
         stop();
+        monitorRun = false;
+        if (monitorThread.joinable()) { monitorThread.join(); }
+        std::lock_guard<std::mutex> lck(scanMtx);
+        squelchRestore();
     }
 
     void postInit() {}
@@ -174,14 +180,14 @@ private:
         if (ImGui::SliderFloat("##scanner_level", &_this->level, -150.0, 0.0, "%.1f dB")) {
             _this->saveConfig();
         }
-        if (_this->running) {
+        if (_this->squelchTaken) {
             // what the level is compared with, so it can be set by ear and by eye
             const bool open = _this->measured >= _this->level;
             ImGui::TextColored(open ? ImVec4(0, 1, 0, 1) : ImVec4(0.6f, 0.6f, 0.6f, 1),
                                "Signal %.1f dB  |  Noise %.1f dB  %s", _this->measured, _this->noiseFloor, open ? "OPEN" : "muted");
         }
-        SmGui::Hint("The level is the squelch while scanning: below it the audio is muted, above it you hear the signal. Put it just above the noise.\n"
-                    "Der Pegel ist beim Scannen die Rauschsperre: darunter ist der Ton stumm, darüber hörst du das Signal. Knapp über das Rauschen stellen.");
+        SmGui::Hint("The level is the squelch, while scanning and when stopped: below it the audio is muted, above it you hear the signal. Put it just above the noise.\n"
+                    "Der Pegel ist die Rauschsperre, beim Scannen und im Stand: darunter ist der Ton stumm, darüber hörst du das Signal. Knapp über das Rauschen stellen.");
 
         if (ImGui::Checkbox(("Record transmissions##scanner_rec_" + _this->name).c_str(), &_this->recordEnabled)) {
             if (!_this->recordEnabled) { _this->recordStop(); }
@@ -538,7 +544,6 @@ private:
         if (workerThread.joinable()) {
             workerThread.join();
         }
-        squelchRestore();
         recordStop();
         receiving = false;
     }
@@ -549,7 +554,6 @@ private:
         running = false;
         recordStop();
         receiving = false;
-        squelchRestore();
     }
 
     bool radioVfo(std::string& vfo) {
@@ -557,13 +561,18 @@ private:
         return !vfo.empty() && core::modComManager.interfaceExists(vfo) && core::modComManager.getModuleName(vfo) == "radio";
     }
 
-    // while scanning the scanner opens and shuts the radio's squelch itself, so the
-    // scanner level is what decides what is heard; the user's setting comes back on stop
+    // the scanner opens and shuts the radio's squelch itself, so the scanner level
+    // is what decides what is heard; the radio's own setting comes back when the
+    // module is closed
     void squelchTakeOver() {
         std::string vfo;
         if (squelchTaken || !radioVfo(vfo)) { return; }
         core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_SQUELCH_MODE, NULL, &savedSqMode);
         core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_SQUELCH_LEVEL, NULL, &savedSqLevel);
+        // our own open/shut values left over (app ended without restoring): squelch off
+        if (savedSqMode == RADIO_SQUELCH_POWER && (savedSqLevel == SQUELCH_OPEN || savedSqLevel == SQUELCH_SHUT)) {
+            savedSqMode = RADIO_SQUELCH_OFF;
+        }
         int mode = RADIO_SQUELCH_POWER;
         core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_SET_SQUELCH_MODE, &mode, NULL);
         squelchTaken = true;
@@ -792,7 +801,29 @@ private:
         scannerTuned = 0;
         receiving = false;
         recordStop();
-        squelchRestore();
+    }
+
+    // when not scanning: the level stays the squelch on the frequency tuned to,
+    // measured the same way as while scanning
+    void monitor() {
+        while (monitorRun) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::lock_guard<std::mutex> lck(scanMtx);
+            if (running || !monitorRun) { continue; }
+            std::string vfo;
+            if (!gui::mainWindow.isPlaying() || !radioVfo(vfo)) { continue; }
+            squelchTakeOver();
+            int dataWidth = 0;
+            float* data = gui::waterfall.acquireLatestFFT(dataWidth);
+            if (!data) { continue; }
+            double wfCenter = gui::waterfall.getViewOffset() + gui::waterfall.getCenterFrequency();
+            double wfWidth = gui::waterfall.getViewBandwidth();
+            double wfStart = wfCenter - (wfWidth / 2.0);
+            double vfoWidth = sigpath::vfoManager.getBandwidth(vfo);
+            measured = getMaxLevel(data, vfoFreq(), vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth);
+            gui::waterfall.releaseLatestFFT();
+            gate(measured >= level);
+        }
     }
 
     // absolute frequency of the selected VFO
@@ -938,6 +969,8 @@ private:
     std::chrono::time_point<std::chrono::high_resolution_clock> lastTuneTime;
     std::chrono::time_point<std::chrono::high_resolution_clock> receiveStartTime;
     std::thread workerThread;
+    std::thread monitorThread;      // squelch by level while not scanning
+    bool monitorRun = false;
     std::mutex scanMtx;
 };
 

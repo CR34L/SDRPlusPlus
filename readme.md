@@ -15,7 +15,7 @@
   (AM / NFM / WFM).
 - **Play** scans the band you are tuned to right now, starts the RTL-SDR if it isn't running,
   and sets the level from the band's noise floor (+10 dB).
-- **Level = squelch**: while scanning, the level decides what you hear. Below it the audio is
+- **Level = squelch**: while scanning and when stopped, the level decides what you hear. Below it the audio is
   muted, above it the signal opens. A live readout shows signal, noise and OPEN/muted.
 - **Resume**: *After time* (scan on after N seconds, even if a carrier is still there) or
   *After silence* (stay while the signal lasts). A signal just left is skipped until the next pass.
@@ -59,7 +59,7 @@ open SDR++.app
   (AM / NFM / WFM).
 - **Play** scannt das Band, auf dem du gerade stehst, startet den RTL-SDR, falls er nicht läuft,
   und setzt den Pegel nach dem Grundrauschen des Bands (+10 dB).
-- **Level = Rauschsperre**: Beim Scannen entscheidet der Pegel, was du hörst. Darunter ist der Ton
+- **Level = Rauschsperre**: Beim Scannen und im Stand entscheidet der Pegel, was du hörst. Darunter ist der Ton
   stumm, darüber öffnet das Signal. Eine Live-Anzeige zeigt Signal, Rauschen und OPEN/muted.
 - **Resume**: *After time* (nach N Sekunden weiter, auch wenn ein Träger noch da ist) oder
   *After silence* (bleiben, solange das Signal da ist). Ein gerade verlassenes Signal wird bis zum
