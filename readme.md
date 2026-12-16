@@ -20,6 +20,7 @@
 - **Resume**: *After time* (scan on after N seconds, even if a carrier is still there) or
   *After silence* (stay while the signal lasts). A signal just left is skipped until the next pass.
 - **Stop** stays on what you heard: if the scan moved on in the last 5 s, it tunes back there.
+  Tuning by hand (click in the waterfall, frequency display, mouse wheel) also stops the scan.
 - Big player-style buttons: `<<` | play / stop | `>>`.
 - **Activity**: every frequency a signal was found on, with hits and time; click to tune there.
   **Scan list** scans only these frequencies, so the list can be refined pass by pass.
@@ -64,7 +65,8 @@ open SDR++.app
   *After silence* (bleiben, solange das Signal da ist). Ein gerade verlassenes Signal wird bis zum
   nächsten Durchlauf übersprungen.
 - **Stop** bleibt auf dem Gehörten: Ist der Scan in den letzten 5 s weitergelaufen, springt er
-  dorthin zurück.
+  dorthin zurück. Auch Abstimmen von Hand (Klick in den Wasserfall, Frequenzanzeige, Mausrad)
+  stoppt den Scan.
 - Große Buttons wie bei einem Player: `<<` | Play / Stop | `>>`.
 - **Activity**: jede Frequenz, auf der etwas gefunden wurde, mit Treffern und Uhrzeit; Klick stimmt
   dorthin ab. **Scan list** scannt nur diese Frequenzen, so lässt sich die Liste Runde für Runde

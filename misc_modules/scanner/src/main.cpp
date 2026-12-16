@@ -497,6 +497,7 @@ private:
             return false;
         }
         statusMsg.clear();
+        scannerTuned = 0;
         return true;
     }
 
@@ -669,7 +670,18 @@ private:
                     running = false;
                     break;
                 }
+                // the user tuned somewhere (click in the waterfall, frequency
+                // display, wheel): stop and stay there
+                double vfoNow = vfoFreq();
+                if (scannerTuned != 0 && fabs(vfoNow - scannerTuned) > 1.0) {
+                    char m[64];
+                    snprintf(m, sizeof(m), "Stopped: tuned to %.4f MHz", vfoNow / 1e6);
+                    statusMsg = m;
+                    running = false;
+                    break;
+                }
                 tuner::normalTuning(gui::waterfall.selectedVFO, current);
+                scannerTuned = vfoFreq();
 
                 // Check if we are waiting for a tune
                 if (tuning) {
@@ -777,8 +789,18 @@ private:
                 gui::waterfall.releaseLatestFFT();
             }
         }
+        scannerTuned = 0;
+        receiving = false;
         recordStop();
         squelchRestore();
+    }
+
+    // absolute frequency of the selected VFO
+    double vfoFreq() {
+        std::string vfo = gui::waterfall.selectedVFO;
+        double f = gui::waterfall.getCenterFrequency();
+        if (!vfo.empty()) { f += sigpath::vfoManager.getOffset(vfo); }
+        return f;
     }
 
     void listNext(std::chrono::time_point<std::chrono::high_resolution_clock> now) {
@@ -889,6 +911,7 @@ private:
     int resumeSec = 10;
     int resumeMode = RESUME_TIME;
     double leftFreq = 0;
+    double scannerTuned = 0;        // VFO frequency after the scanner's own last tune
     double lastHeardFreq = 0;       // for Stop: the signal heard last
     std::chrono::time_point<std::chrono::high_resolution_clock> lastHeardTime;            // signal just left: skipped until the pass wraps
     float level = -50.0;
