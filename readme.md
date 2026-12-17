@@ -1,4 +1,4 @@
-# SDR++ – CR34L fork
+# SDR++ by Alexandre Rouma – CR34L Build for MacOS Silicon
 
 > This is a personal fork of [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) by Alexandre Rouma,
 > tuned for an RTL-SDR stick on macOS (Apple Silicon), with a band scanner.
