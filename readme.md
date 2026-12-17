@@ -36,6 +36,11 @@
 - Settings, blocklist and band are saved in `scanner_config.json`.
 
 ### Signal Analysis (module "Signal Analysis")
+
+<img src="wiki/signal_analysis.png" width="100%">
+
+<img src="wiki/signal_analysis_captures.png" width="320" align="right">
+
 - Guesses the modulation of the signal on the selected VFO from the spectrum (occupied
   bandwidth, carrier, position): NFM, WFM, AM, USB/LSB, CW. A rule of thumb, not a decoder.
 - Quick select buttons for the demodulator: blue = in use, green = suggestion. A click switches
@@ -178,6 +183,11 @@ open SDR++.app
 - Einstellungen, Sperrliste und Band werden in `scanner_config.json` gespeichert.
 
 ### Signal-Analyse (Modul „Signal Analysis“)
+
+<img src="wiki/signal_analysis.png" width="100%">
+
+<img src="wiki/signal_analysis_captures.png" width="320" align="right">
+
 - Schätzt aus dem Spektrum die Modulation des Signals auf dem gewählten VFO (belegte Bandbreite,
   Träger, Lage): NFM, WFM, AM, USB/LSB, CW. Eine Faustregel, kein Decoder.
 - Schnellwahl-Buttons für den Demodulator: blau = aktiv, grün = Vorschlag. Ein Klick schaltet um
