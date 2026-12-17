@@ -23,6 +23,7 @@
 
 #include <utils/flog.h>
 #include <utils/net.h>
+#include <decoder_probe.h>
 
 #include "dsp/bit_unpacker.h"
 #include "dsp/dqpsk_sym_extr.h"
@@ -116,17 +117,22 @@ public:
         outconv.start();
         stream.start();
         gui::menu.registerEntry(name, menuHandler, this, this);
+        gui::menu.setEntryIcon(name, menuicons::TOWER, ImVec4(0.93f, 0.53f, 0.13f, 1.0f)); // own sidebar/VFO icon
 
         if(startNow) {
             startNetwork();
         }
+
+        core::modComManager.registerInterface("tetra_demodulator", name, moduleInterfaceHandler, this);
     }
 
     ~TetraDemodulatorModule() {
+        core::modComManager.unregisterInterface(name);
         if(isEnabled()) {
             disable();
         }
         gui::menu.removeEntry(name);
+        gui::menu.clearEntryIcon(name);
         sigpath::sinkManager.unregisterStream(name);
     }
 
@@ -300,7 +306,7 @@ private:
     // doesn't jump or flicker when the sync comes and goes
     void drawSummary() {
         const auto now = std::chrono::steady_clock::now();
-        if (osmotetradecoder.getRxState() == 2) {
+        if (osmotetradecoder.getRxState() == 2 && osmotetradecoder.getMcc() >= 0) { // mcc < 0: cleared by a probe reset, not decoded again yet
             sumMcc = osmotetradecoder.getMcc();
             sumMnc = osmotetradecoder.getMnc();
             sumCc = osmotetradecoder.getCc();
@@ -448,6 +454,49 @@ private:
         }
 
         if (!locked) { style::endDisabled(); }
+    }
+
+    // Decoder probe interface (decoder_probe.h), used by Signal Analysis
+    static void moduleInterfaceHandler(int code, void* in, void* out, void* ctx) {
+        TetraDemodulatorModule* _this = (TetraDemodulatorModule*)ctx;
+        if (code == DECODER_PROBE_CMD_GET_INFO && out) {
+            DecoderProbeInfo* info = (DecoderProbeInfo*)out;
+            info->version = DECODER_PROBE_VERSION;
+            info->system = "TETRA";
+            info->modulations = "pi/4-DQPSK";
+            info->symbolRate = 18000;
+            info->bandwidth = VFO_BANDWIDTH;
+            info->bands = "380-470 MHz, 870-876 MHz";
+            info->settleMs = 2000;
+            info->modes = "";
+        }
+        else if (code == DECODER_PROBE_CMD_GET_STATUS && out) {
+            DecoderProbeStatus* ps = (DecoderProbeStatus*)out;
+            const bool decoding = _this->enabled && _this->decoder_mode == 0 && _this->osmotetradecoder.decoderLoaded();
+            dsp::osmotetradec::ProbeStats st = _this->osmotetradecoder.getProbeStats();
+            ps->version = DECODER_PROBE_VERSION;
+            ps->synced = decoding && st.locked;
+            ps->framesOk = st.burstsOk;
+            ps->framesBad = st.burstsBad;
+            // half from the burst lock, half from the share of bursts that passed the CRC
+            const uint32_t total = st.burstsOk + st.burstsBad;
+            const float ratio = total ? (float)st.burstsOk / (float)total : 0.0f;
+            float conf = ps->synced ? 0.5f + 0.5f * ratio : 0.5f * ratio * std::min(1.0f, st.burstsOk / 20.0f);
+            if (!decoding) { conf = 0.0f; }
+            ps->confidence = conf;
+            ps->mode[0] = 0;
+            if (!_this->enabled) { snprintf(ps->detail, sizeof(ps->detail), "disabled"); }
+            else if (_this->decoder_mode != 0) { snprintf(ps->detail, sizeof(ps->detail), "NETSYMS mode, not decoding"); }
+            else if (!_this->osmotetradecoder.decoderLoaded()) { snprintf(ps->detail, sizeof(ps->detail), "decoder library missing"); }
+            else if (st.mcc >= 0) {
+                snprintf(ps->detail, sizeof(ps->detail), "MCC %d MNC %d CC %d%s", st.mcc, st.mnc, st.cc, st.encrypted ? " encrypted" : "");
+            }
+            else { snprintf(ps->detail, sizeof(ps->detail), "%s", st.locked ? "burst sync, no cell ids yet" : ""); }
+        }
+        else if (code == DECODER_PROBE_CMD_RESET_STATUS) {
+            _this->osmotetradecoder.resetProbe();
+        }
+        // DECODER_PROBE_CMD_SET_MODE: single mode, nothing to switch
     }
 
     static void _constDiagSinkHandler(dsp::complex_t* data, int count, void* ctx) {

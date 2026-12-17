@@ -4,6 +4,8 @@
 #include <map>
 #include <set>
 #include <module.h>
+#include <mutex>
+#include <gui/widgets/menu_icons.h>
 
 #define MAX_MENU_COUNT 1024
 
@@ -63,4 +65,27 @@ private:
 
     float headerTops[MAX_MENU_COUNT];
     int optionIDs[MAX_MENU_COUNT];
+
+    // CR34L: optional icon + colour per entry, shown on its sidebar header and on the
+    // VFO label of the same name. Appended at the end so the layout of the fields
+    // above stays as modules were built against it.
+public:
+    struct EntryIcon {
+        int icon = -1;                          // menuicons::Icon, or -1 with custom
+        menuicons::CustomDraw custom = nullptr; // own vector icon
+        void* ctx = nullptr;
+        ImVec4 color = ImVec4(0.6f, 0.4f, 0.85f, 1.0f);
+    };
+    void setEntryIcon(const std::string& name, int icon, ImVec4 color);
+    void setEntryIcon(const std::string& name, menuicons::CustomDraw draw, void* ctx, ImVec4 color);
+    void clearEntryIcon(const std::string& name);
+    bool getEntryIcon(const std::string& name, EntryIcon& out);
+    // icon + colour an entry is shown with: its own, else a default by module type
+    EntryIcon lookOf(const std::string& name);
+    // draw the entry's icon (own or default) in its colour
+    void drawEntryIcon(const std::string& name, ImDrawList* dl, ImVec2 center, float size);
+
+private:
+    std::mutex entryIconMtx;
+    std::map<std::string, EntryIcon> entryIcons;
 };

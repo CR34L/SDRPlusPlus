@@ -8,6 +8,7 @@ namespace style {
     SDRPP_EXPORT ImFont* bigFont;
     SDRPP_EXPORT ImFont* hugeFont;
     SDRPP_EXPORT ImFont* smallFont;  // option subtitles (SmGui::Hint)
+    SDRPP_EXPORT ImFont* headerFont; // sidebar section headers
     SDRPP_EXPORT float uiScale;
 
     bool setDefaultStyle(std::string resDir);

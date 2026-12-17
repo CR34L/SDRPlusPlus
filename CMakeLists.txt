@@ -55,6 +55,9 @@ option(OPT_BUILD_TETRA_DEMODULATOR "Build the TETRA demodulator/decoder module (
 option(OPT_BUILD_METEOR_DEMODULATOR "Build the meteor demodulator module (no dependencies required)" ON)
 option(OPT_BUILD_APT_DECODER "Build the NOAA APT weather-image decoder (no dependencies required)" ON)
 option(OPT_BUILD_PAGER_DECODER "Build the pager decoder module (no dependencies required)" ON)
+option(OPT_BUILD_ISM_DECODER "ISM band (433/868 MHz) live decoder, runs rtl_433 on a VFO" ON)
+option(OPT_BUILD_DIGITAL_VOICE_DECODER "DMR/dPMR/NXDN/P25 decoder (Dependencies: mbelib for voice)" ON)
+option(OPT_BUILD_APRS_DECODER "APRS / AX.25 AFSK1200 decoder (no dependencies required)" ON)
 option(OPT_BUILD_RADIO "Main audio modulation decoder (AM, FM, SSB, etc...)" ON)
 option(OPT_BUILD_RYFI_DECODER "RyFi data link decoder" OFF)
 option(OPT_BUILD_VOR_RECEIVER "VOR beacon receiver" OFF)
@@ -304,6 +307,18 @@ endif (OPT_BUILD_APT_DECODER)
 if (OPT_BUILD_PAGER_DECODER)
 add_subdirectory("decoder_modules/pager_decoder")
 endif (OPT_BUILD_PAGER_DECODER)
+
+if (OPT_BUILD_ISM_DECODER)
+add_subdirectory("decoder_modules/ism_decoder")
+endif (OPT_BUILD_ISM_DECODER)
+
+if (OPT_BUILD_DIGITAL_VOICE_DECODER)
+add_subdirectory("decoder_modules/digital_voice_decoder")
+endif (OPT_BUILD_DIGITAL_VOICE_DECODER)
+
+if (OPT_BUILD_APRS_DECODER)
+add_subdirectory("decoder_modules/aprs_decoder")
+endif (OPT_BUILD_APRS_DECODER)
 
 if (OPT_BUILD_RADIO)
 add_subdirectory("decoder_modules/radio")

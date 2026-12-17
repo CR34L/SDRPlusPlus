@@ -1,0 +1,476 @@
+#pragma once
+#include <string>
+#include <vector>
+#include <deque>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <cstdio>
+#include <decoder_probe.h>
+#include "digital_analyzer.h"
+
+// "Identify": try every decoder that could fit a signal until one of them
+// synchronises. The classifier's result (modulation, symbol rate, width) and the
+// frequency rank the decoders; unmatched ones are tried last, not skipped. For
+// each one its VFO is put onto the signal (the SDR is not retuned), its counters
+// are reset, every mode it offers is tried, and after its settle time the probe
+// status decides. Bursty signals: when nothing synchronised while the signal was
+// off air, the job waits for the signal to come back and tries again, until a
+// timeout. Every decoder VFO / enable state that was changed is restored, except
+// (optionally) the one that identified the signal.
+//
+// Non-blocking: step() is called every UI frame; all access to the rest of the
+// program goes through Backend, so the logic can be tested without SDR++.
+// Results carry metadata only (decoder detail strings), never contents.
+namespace identify {
+    struct DecoderDesc {
+        std::string inst;          // module instance name (its probe interface)
+        std::string vfo;           // its VFO name (usually the instance name)
+        std::string system, modulations, bands, modes;
+        double symbolRate = 0, bandwidth = 0;
+        int settleMs = 2000;
+    };
+
+    class Backend {
+    public:
+        virtual ~Backend() {}
+        virtual std::vector<DecoderDesc> decoders() = 0;
+        virtual bool isEnabled(const std::string& inst) = 0;
+        virtual void setEnabled(const std::string& inst, bool on) = 0;
+        virtual bool vfoExists(const std::string& vfo) = 0;
+        virtual double getVfoOffset(const std::string& vfo) = 0;           // as stored (for restoring)
+        virtual void setVfoOffset(const std::string& vfo, double off) = 0;  // restore
+        virtual void tuneVfo(const std::string& vfo, double freq) = 0;      // centre it on freq
+        virtual void reset(const std::string& inst) = 0;
+        virtual void setMode(const std::string& inst, const std::string& mode) = 0;
+        virtual bool status(const std::string& inst, DecoderProbeStatus& st) = 0;
+        virtual bool onAir(double freq, double width) = 0;
+        // analog: set a radio demodulator (signal_analyzer mode id) on the signal;
+        // returns the radio's name, empty = none
+        virtual std::string analog(int mode, double freq, double width) = 0;
+        virtual double now() = 0;  // seconds
+    };
+
+    // ---------------------------------------------------------------- ranking
+
+    inline std::string lower(std::string s) {
+        for (auto& c : s) { c = (char)tolower((unsigned char)c); }
+        return s;
+    }
+
+    inline std::vector<std::string> splitList(const std::string& s, char sep = ',') {
+        std::vector<std::string> out;
+        size_t p = 0;
+        while (p <= s.size()) {
+            size_t q = s.find(sep, p);
+            if (q == std::string::npos) { q = s.size(); }
+            std::string t = s.substr(p, q - p);
+            while (!t.empty() && t.front() == ' ') { t.erase(t.begin()); }
+            while (!t.empty() && t.back() == ' ') { t.pop_back(); }
+            if (!t.empty()) { out.push_back(t); }
+            p = q + 1;
+        }
+        return out;
+    }
+
+    // modulation families as decoders name them
+    inline std::string family(const std::string& m) {
+        const std::string l = lower(m);
+        if (l.find("pi/4") != std::string::npos || l.find("dqpsk") != std::string::npos || l.find("cqpsk") != std::string::npos) { return "pi4"; }
+        if (l.find("4fsk") != std::string::npos || l.find("c4fm") != std::string::npos) { return "4fsk"; }
+        if (l.find("afsk") != std::string::npos) { return "afsk"; }
+        if (l.find("ook") != std::string::npos || l.find("ask") != std::string::npos || l.find("ppm") != std::string::npos) { return "ook"; }
+        if (l.find("gmsk") != std::string::npos || l.find("gfsk") != std::string::npos || l.find("2fsk") != std::string::npos || l == "fsk" || l.find("msk") != std::string::npos) { return "fsk"; }
+        if (l.find("oqpsk") != std::string::npos || l.find("qpsk") != std::string::npos) { return "qpsk"; }
+        if (l.find("bpsk") != std::string::npos) { return "bpsk"; }
+        if (l.find("8psk") != std::string::npos) { return "8psk"; }
+        if (l.find("qam") != std::string::npos) { return "qam"; }
+        if (l.find("ofdm") != std::string::npos) { return "ofdm"; }
+        if (l.find("fm") != std::string::npos) { return "fm"; }
+        return l;
+    }
+
+    // "380-470 MHz, 136-174 MHz" -> frequency ranges in Hz
+    inline bool inBands(const std::string& bands, double f) {
+        if (f <= 0) { return false; }
+        for (const std::string& part : splitList(bands)) {
+            double a = 0, b = 0;
+            char unit[8] = "";
+            if (sscanf(part.c_str(), "%lf-%lf %7s", &a, &b, unit) >= 2) {
+                const std::string u = lower(unit);
+                const double m = u == "ghz" ? 1e9 : u == "khz" ? 1e3 : u == "hz" ? 1 : 1e6;
+                if (f >= a * m && f <= b * m) { return true; }
+            }
+        }
+        return false;
+    }
+
+    struct Ranked {
+        DecoderDesc dec;
+        float score = 0;
+        std::string why;
+    };
+
+    // all decoders, best fitting first
+    inline std::vector<Ranked> rank(const std::vector<DecoderDesc>& decs, const digital_analyzer::Result& cls, double freq) {
+        std::vector<Ranked> out;
+        const std::string fam = cls.modulation.empty() ? "" : family(cls.modulation);
+        for (const auto& d : decs) {
+            Ranked r;
+            r.dec = d;
+            bool modOk = false;
+            for (const std::string& m : splitList(d.modulations)) { modOk |= !fam.empty() && family(m) == fam; }
+            if (modOk) { r.score += 4; r.why += "modulation "; }
+            if (cls.symbolRate > 0 && d.symbolRate > 0 && fabs(cls.symbolRate - d.symbolRate) < 0.03 * d.symbolRate) { r.score += 3; r.why += "rate "; }
+            // the system table named this decoder's system
+            if (!cls.systems.empty() && !d.system.empty()) {
+                const std::string sys = lower(cls.systems);
+                for (const std::string& s : splitList(d.system, '/')) {
+                    if (s.size() >= 3 && sys.find(lower(s)) != std::string::npos) { r.score += 3; r.why += "system "; break; }
+                }
+            }
+            if (cls.bandwidth > 0 && d.bandwidth > 0 && cls.bandwidth < 1.6 * d.bandwidth && cls.bandwidth > 0.2 * d.bandwidth) { r.score += 1; r.why += "width "; }
+            if (inBands(d.bands, freq)) { r.score += 1; r.why += "band "; }
+            out.push_back(r);
+        }
+        std::stable_sort(out.begin(), out.end(), [](const Ranked& a, const Ranked& b) { return a.score > b.score; });
+        return out;
+    }
+
+    // ---------------------------------------------------------------- jobs
+
+    struct Attempt {
+        std::string inst, system, mode;
+        bool done = false, success = false, sawAir = false;
+        DecoderProbeStatus st{};
+        std::string line;  // one-line result
+    };
+
+    enum State { QUEUED, CLASSIFY, PROBING, WAITING, DONE, STOPPED };
+
+    struct Job {
+        int id = 0;
+        std::string origin;          // "VFO", "capture #12", "on air"
+        double freq = 0, width = 0;
+        int captureId = -1;
+        State state = QUEUED;
+        digital_analyzer::Result cls;
+        bool haveCls = false;
+        double tCreated = 0, tClassifyUntil = 0, tStepStart = 0, tDeadline = 0;
+        std::vector<Ranked> cands;
+        size_t ci = 0, mi = 0;
+        std::vector<std::string> modes;  // of the current candidate
+        int phase = 0;                   // 0 setup, 1 waiting for its VFO, 2 listening
+        double settle = 2;
+        int rounds = 0;
+        std::vector<Attempt> attempts;
+        std::string verdict;             // final answer
+        std::string evidence;
+        float confidence = 0;
+        bool identified = false;
+        std::string current;             // what it is doing right now
+    };
+
+    class Engine {
+    public:
+        bool keepDecoder = true;  // leave the identifying decoder on the signal
+        double timeoutSec = 120;  // keep trying bursty signals this long
+        double classifyWaitSec = 4;
+
+        int add(const std::string& origin, double freq, double width, int captureId, const digital_analyzer::Result* cls, double now) {
+            Job j;
+            j.id = nextId++;
+            j.origin = origin;
+            j.freq = freq;
+            j.width = width;
+            j.captureId = captureId;
+            j.tCreated = now;
+            if (cls && cls->valid) {
+                j.cls = *cls;
+                j.cls.constellation.clear();
+                j.cls.fskHist.clear();
+                j.haveCls = true;
+            }
+            j.state = QUEUED;
+            jobs.push_back(j);
+            return j.id;
+        }
+
+        // a classification arrived for a job that was waiting for one
+        void setClassification(int id, const digital_analyzer::Result& r) {
+            for (auto& j : jobs) {
+                if (j.id == id && !j.haveCls) {
+                    j.cls = r;
+                    j.cls.constellation.clear();
+                    j.cls.fskHist.clear();
+                    j.haveCls = true;
+                }
+            }
+        }
+
+        void stop(Backend& be, int id) {
+            for (auto& j : jobs) {
+                if (j.id != id) { continue; }
+                if (j.state == PROBING || j.state == WAITING) { restoreAll(be, nullptr); }
+                if (j.state != DONE) {
+                    j.state = STOPPED;
+                    j.current = "stopped";
+                }
+            }
+        }
+        void remove(Backend& be, int id) {
+            stop(be, id);
+            jobs.erase(std::remove_if(jobs.begin(), jobs.end(), [&](const Job& j) { return j.id == id; }), jobs.end());
+        }
+        // stop everything, restore every change (module disabled, shutdown)
+        void abortAll(Backend& be) {
+            for (auto& j : jobs) {
+                if (j.state != DONE && j.state != STOPPED) {
+                    j.state = STOPPED;
+                    j.current = "stopped";
+                }
+            }
+            restoreAll(be, nullptr);
+        }
+
+        const std::deque<Job>& list() const { return jobs; }
+        bool busy() const {
+            for (auto& j : jobs) { if (j.state != DONE && j.state != STOPPED) { return true; } }
+            return false;
+        }
+
+        // one non-blocking step; call every frame
+        void step(Backend& be) {
+            const double now = be.now();
+            Job* j = nullptr;
+            for (auto& x : jobs) {
+                if (x.state != DONE && x.state != STOPPED) { j = &x; break; }
+            }
+            if (!j) { return; }
+            switch (j->state) {
+            case QUEUED:
+                j->state = CLASSIFY;
+                j->tClassifyUntil = now + classifyWaitSec;
+                j->tDeadline = now + timeoutSec;
+                j->current = "classifying";
+                // fall through
+            case CLASSIFY:
+                if (!j->haveCls && now < j->tClassifyUntil) { return; }
+                startRound(be, *j, now);
+                return;
+            case WAITING:
+                if (now > j->tDeadline) { finish(be, *j, false); return; }
+                if (be.onAir(j->freq, j->width)) {
+                    j->current = "signal back, trying again";
+                    startRound(be, *j, now);
+                }
+                return;
+            case PROBING:
+                probe(be, *j, now);
+                return;
+            default:
+                return;
+            }
+        }
+
+    private:
+        struct Saved {
+            std::string inst, vfo;
+            bool wasEnabled = true, hadVfo = false;
+            double offset = 0;
+        };
+        std::deque<Job> jobs;
+        std::vector<Saved> saved;
+        int nextId = 1;
+
+        void startRound(Backend& be, Job& j, double now) {
+            j.rounds++;
+            // analog voice: a demodulator, not a decoder
+            const std::string& m = j.cls.modulation;
+            if (j.haveCls && (m == "FM (analog)" || m == "AM (analog)") && j.cls.confidence >= 0.4f) {
+                const int mode = m == "AM (analog)" ? 2 : (j.width > 80e3 ? 1 : 0);
+                const std::string radio = be.analog(mode, j.freq, j.width);
+                j.verdict = std::string("Analog ") + (mode == 2 ? "AM" : mode == 1 ? "WFM" : "NFM");
+                j.confidence = j.cls.confidence;
+                j.evidence = "Classifier: " + m + (radio.empty() ? " (no radio to switch)" : ", demodulator set on " + radio);
+                j.identified = true;
+                j.state = DONE;
+                j.current = "done";
+                return;
+            }
+            std::vector<Ranked> r = rank(be.decoders(), j.cls, j.freq);
+            if (j.rounds > 1) {
+                // later rounds: decoders that had the signal on air and failed go last
+                std::stable_sort(r.begin(), r.end(), [&](const Ranked& a, const Ranked& b) { return triedOnAir(j, a.dec.inst) < triedOnAir(j, b.dec.inst); });
+            }
+            j.cands = r;
+            j.ci = 0;
+            j.mi = 0;
+            j.phase = 0;
+            if (j.cands.empty()) {
+                j.verdict = "No decoder with a probe interface loaded";
+                finish(be, j, false);
+                return;
+            }
+            j.state = PROBING;
+            (void)now;
+        }
+
+        static bool triedOnAir(const Job& j, const std::string& inst) {
+            for (auto& a : j.attempts) { if (a.inst == inst && a.done && a.sawAir) { return true; } }
+            return false;
+        }
+
+        Saved* savedFor(const std::string& inst) {
+            for (auto& s : saved) { if (s.inst == inst) { return &s; } }
+            return nullptr;
+        }
+
+        void restoreOne(Backend& be, const std::string& inst) {
+            for (auto it = saved.begin(); it != saved.end(); ++it) {
+                if (it->inst != inst) { continue; }
+                if (!it->wasEnabled) { be.setEnabled(it->inst, false); }
+                else if (it->hadVfo && be.vfoExists(it->vfo)) { be.setVfoOffset(it->vfo, it->offset); }
+                saved.erase(it);
+                return;
+            }
+        }
+
+        void restoreAll(Backend& be, const std::string* keep) {
+            std::vector<std::string> insts;
+            for (auto& s : saved) { if (!keep || s.inst != *keep) { insts.push_back(s.inst); } }
+            for (auto& i : insts) { restoreOne(be, i); }
+            if (keep) {
+                // the kept decoder stays where it is: forget its old state
+                saved.erase(std::remove_if(saved.begin(), saved.end(), [&](const Saved& s) { return s.inst == *keep; }), saved.end());
+            }
+        }
+
+        void probe(Backend& be, Job& j, double now) {
+            if (j.ci >= j.cands.size()) {
+                // round over without success
+                restoreAll(be, nullptr);
+                bool missedAir = false;
+                for (auto& a : j.attempts) { missedAir |= a.done && !a.sawAir; }
+                if (now < j.tDeadline && (missedAir || j.rounds < 2)) {
+                    j.state = WAITING;
+                    j.current = missedAir ? "waiting for the signal to come back" : "waiting to try again";
+                    return;
+                }
+                finish(be, j, false);
+                return;
+            }
+            const DecoderDesc& d = j.cands[j.ci].dec;
+            if (j.phase == 0) {
+                // set up this candidate (first mode: remember its state)
+                if (j.mi == 0) {
+                    j.modes.clear();
+                    j.modes.push_back("");  // auto first
+                    for (auto& m : splitList(d.modes)) { j.modes.push_back(m); }
+                    if (!savedFor(d.inst)) {
+                        Saved s;
+                        s.inst = d.inst;
+                        s.vfo = d.vfo;
+                        s.wasEnabled = be.isEnabled(d.inst);
+                        s.hadVfo = be.vfoExists(d.vfo);
+                        s.offset = s.hadVfo ? be.getVfoOffset(d.vfo) : 0;
+                        saved.push_back(s);
+                    }
+                    if (!be.isEnabled(d.inst)) { be.setEnabled(d.inst, true); }
+                }
+                j.tStepStart = now;
+                j.phase = 1;
+            }
+            if (j.phase == 1) {
+                // a freshly enabled decoder creates its VFO; give it a second
+                if (!be.vfoExists(d.vfo)) {
+                    if (now - j.tStepStart < 1.0) { return; }
+                    Attempt a;
+                    a.inst = d.inst;
+                    a.system = d.system;
+                    a.done = true;
+                    a.line = d.inst + ": no VFO, skipped";
+                    j.attempts.push_back(a);
+                    nextCandidate(be, j);
+                    return;
+                }
+                be.tuneVfo(d.vfo, j.freq);
+                be.setMode(d.inst, j.modes[j.mi]);
+                be.reset(d.inst);
+                Attempt a;
+                a.inst = d.inst;
+                a.system = d.system;
+                a.mode = j.modes[j.mi];
+                j.attempts.push_back(a);
+                j.settle = std::clamp(d.settleMs, 300, 15000) / 1000.0;
+                j.tStepStart = now;
+                j.phase = 2;
+                j.current = d.inst + (a.mode.empty() ? "" : " (" + a.mode + ")");
+                return;
+            }
+            // listening
+            Attempt& a = j.attempts.back();
+            a.sawAir |= be.onAir(j.freq, j.width);
+            DecoderProbeStatus st{};
+            const bool got = be.status(d.inst, st);
+            if (got) { a.st = st; }
+            const bool ok = got && ((st.synced && st.confidence >= 0.6f) || st.framesOk >= 2);
+            if (!ok && now - j.tStepStart < j.settle) { return; }
+            a.done = true;
+            a.success = ok;
+            char b[256];
+            snprintf(b, sizeof(b), "%s%s: %s, %u ok / %u bad%s%s%s", d.inst.c_str(), a.mode.empty() ? "" : (" (" + a.mode + ")").c_str(),
+                     !got ? "no status" : st.synced ? "synced" : "no sync", got ? st.framesOk : 0, got ? st.framesBad : 0,
+                     st.detail[0] ? ", " : "", st.detail, a.sawAir ? "" : " [signal not on air]");
+            a.line = b;
+            if (ok) {
+                j.identified = true;
+                std::string sys = d.system;
+                if (st.mode[0]) { sys = st.mode; }
+                j.verdict = sys;
+                const float cdec = st.framesOk >= 2 ? std::max(0.8f, st.confidence) : st.confidence;
+                const bool agree = j.haveCls && !j.cls.modulation.empty() && [&] {
+                    for (auto& m : splitList(d.modulations)) { if (family(m) == family(j.cls.modulation)) { return true; } }
+                    return false;
+                }();
+                j.confidence = std::min(1.0f, cdec * (agree ? 1.0f : 0.9f) + (agree ? 0.05f : 0.0f));
+                j.evidence = "Decoder " + a.line + (j.haveCls && !j.cls.modulation.empty() ? " | classifier: " + j.cls.modulation + (j.cls.symbolRate > 0 ? " " + std::to_string((int)j.cls.symbolRate) + " Bd" : "") : "");
+                finish(be, j, true);
+                return;
+            }
+            // next mode of this decoder, else the next decoder
+            if (j.mi + 1 < j.modes.size()) {
+                j.mi++;
+                j.phase = 1;
+                j.tStepStart = now;
+                return;
+            }
+            nextCandidate(be, j);
+        }
+
+        void nextCandidate(Backend& be, Job& j) {
+            restoreOne(be, j.cands[j.ci].dec.inst);
+            j.ci++;
+            j.mi = 0;
+            j.phase = 0;
+        }
+
+        void finish(Backend& be, Job& j, bool success) {
+            if (success && keepDecoder) {
+                const std::string keep = j.cands[j.ci].dec.inst;
+                restoreAll(be, &keep);
+            }
+            else { restoreAll(be, nullptr); }
+            if (!success) {
+                j.identified = false;
+                if (j.verdict.empty()) { j.verdict = "Not identified"; }
+                j.confidence = j.haveCls ? j.cls.confidence * 0.5f : 0;
+                if (j.evidence.empty()) {
+                    j.evidence = j.haveCls && !j.cls.modulation.empty() ? "No decoder synchronised; classifier: " + j.cls.modulation + (j.cls.systems.empty() ? "" : " (" + j.cls.systems + ")") : "No decoder synchronised";
+                }
+            }
+            j.state = DONE;
+            j.current = "done";
+        }
+    };
+}

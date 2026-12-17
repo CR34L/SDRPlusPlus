@@ -72,6 +72,8 @@ namespace dsp {
 // #endif
             // private copy of the C decoder for this instance (see tetradec_lib.h)
             decLib.load();
+            // this instance's TDMA time (read after each burst to find its timeslot)
+            phyState = (struct tetra_phy_state*)decLib.symbol("t_phy_state");
 
             tms = (struct tetra_mac_state*)malloc(sizeof(struct tetra_mac_state));
             memset(tms, 0, sizeof(struct tetra_mac_state));
@@ -211,8 +213,19 @@ namespace dsp {
              * CRC failures and choppy voice. Feed small chunks like osmo-tetra
              * does, so every burst gets processed. */
             const int CHUNK = OSMOTETRA_SYNC_CHUNK;
+            if (probeResetReq.load()) {
+                // forget the network ids so the probe only reports ones decoded after the reset
+                // (the decoder sets them again from the next SYNC burst)
+                tms->t_display_st->mcc = -1;
+                tms->t_display_st->mnc = -1;
+                tms->t_display_st->cc = -1;
+                probeResetReq = false;
+            }
             for (int off = 0; off < count; off += CHUNK) {
+                int stBefore = trs->state;
+                unsigned int startBefore = trs->bitbuf_start_bitnum;
                 if (decLib.loaded()) { decLib.burst_sync_in(trs, (uint8_t*)in + off, std::min(CHUNK, count - off)); }
+                probeCountBurst(stBefore, startBefore);
                 // stats
                 bool lockedNow = (trs->state == RX_S_LOCKED);
                 if (statWasLocked && !lockedNow) { statLockLost++; }
@@ -265,6 +278,33 @@ namespace dsp {
             return count;
         }
 
+        // Decoder probe (decoder_probe.h): counters since resetProbe(), readable from any thread
+        struct ProbeStats {
+            bool locked;
+            uint32_t burstsOk, burstsBad;
+            int mcc, mnc, cc; // mcc < 0: no network ids decoded since the reset
+            bool encrypted;
+        };
+        ProbeStats getProbeStats() {
+            ProbeStats s;
+            s.locked = probeLocked;
+            s.burstsOk = probeOk;
+            s.burstsBad = probeBad;
+            s.mcc = probeMcc;
+            s.mnc = probeMnc;
+            s.cc = probeCc;
+            s.encrypted = probeEnc;
+            return s;
+        }
+        void resetProbe() {
+            probeResetReq = true;
+            probeOk = 0;
+            probeBad = 0;
+            probeMcc = -1;
+            probeEnc = false;
+            probeLocked = false;
+        }
+
         uint64_t getDroppedAudioSamples() { return droppedSamples; }
         bool decoderLoaded() const { return decLib.loaded(); }
         TetraDecLib& decoderLib() { return decLib; }
@@ -294,6 +334,46 @@ namespace dsp {
         }
 
     private:
+        // Called after every tetra_burst_sync_in() chunk. The synchroniser handles at most
+        // one burst per call; a burst was taken out of its buffer when it was not hunting
+        // for sync before and its buffer start moved by at least one timeslot.
+        // A burst that loses the lock (training sequence not found) counts as bad.
+        // Otherwise only bursts whose CRC result is visible in last_crc_fail are counted:
+        // SYNC bursts (SB2 decoded last) and half-slot NORM_2 bursts (BLK2 decoded last).
+        // Full-slot NORM_1 bursts end with the AACH, which always clears the flag, and the
+        // decoder never flags a failed SCH/F, so their CRC result can't be seen here.
+        void probeCountBurst(int stBefore, unsigned int startBefore) {
+            bool lockedNow = (trs->state == RX_S_LOCKED);
+            probeLocked = lockedNow;
+            if (stBefore == RX_S_UNLOCKED) { return; }
+            if (trs->bitbuf_start_bitnum - startBefore < TETRA_BITS_PER_TS) { return; }
+            if (!lockedNow) {
+                probeBad++;
+                return;
+            }
+            const tetra_display_state* d = tms->t_display_st;
+            const int tn = phyState ? (int)phyState->time.tn : 0;
+            if (tn < 1 || tn > 4) { return; }
+            const int content = d->timeslot_content[tn - 1];
+            if (content != 2 && content != 3) { return; }
+            if (d->last_crc_fail) {
+                probeBad++;
+                return;
+            }
+            probeOk++;
+            // the network ids come from SB1 of a SYNC burst
+            if (content == 3 && d->mcc >= 0 && !probeResetReq) {
+                probeMcc = d->mcc;
+                probeMnc = d->mnc;
+                probeCc = d->cc;
+                probeEnc = d->air_encryption;
+            }
+        }
+        struct tetra_phy_state* phyState = nullptr;
+        std::atomic<bool> probeResetReq{false}, probeLocked{false}, probeEnc{false};
+        std::atomic<uint32_t> probeOk{0}, probeBad{0};
+        std::atomic<int> probeMcc{-1}, probeMnc{0}, probeCc{0};
+
         // Debug statistics, logged every 5 s (TETRA_STATS lines in the SDR++ log)
         void logStats() {
             auto now = std::chrono::steady_clock::now();

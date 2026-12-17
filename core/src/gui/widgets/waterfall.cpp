@@ -3,11 +3,13 @@
 #include <imgui_internal.h>
 #include <imutils.h>
 #include <algorithm>
+#include <chrono>
 #include <volk/volk.h>
 #include <utils/flog.h>
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <signal_path/signal_path.h>
+#include <gui/auto_lock.h>
 
 float DEFAULT_COLOR_MAP[][3] = {
     { 0x00, 0x00, 0x20 },
@@ -238,7 +240,15 @@ namespace ImGui {
         float pad = 3.0f * style::uiScale;
         for (auto const& [name, vfo] : vfos) {
             if (vfo->rectMax.x - vfo->rectMin.x < 1.0f) { continue; } // VFO outside the visible span
+            // auto-lock state badge after the name
+            autolock::State al = autolock::getState(name);
+            const char* badge = (al == autolock::STATE_LOCKED) ? " LOCK" : (al == autolock::STATE_SEARCHING ? " AUTO" : "");
             ImVec2 ts = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, name.c_str());
+            ImVec2 bs = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, badge);
+            ts.x += bs.x;
+            float iconSz = fontSize * 0.95f;
+            float iconW = iconSz + pad;
+            ts.x += iconW;
             float cx = (vfo->rectMin.x + vfo->rectMax.x) * 0.5f;
             ImVec2 p0 = ImVec2(roundf(cx - ts.x * 0.5f - pad), vfo->rectMin.y + pad);
             ImVec2 p1 = ImVec2(p0.x + ts.x + 2.0f * pad, p0.y + ts.y + pad);
@@ -247,8 +257,13 @@ namespace ImGui {
             bool talking = sigpath::sinkManager.isStreamActive(name);
             window->DrawList->AddRectFilled(p0, p1, talking ? IM_COL32(30, 150, 60, 220) : IM_COL32(0, 0, 0, 160), 3.0f * style::uiScale);
             if (talking) { window->DrawList->AddRect(p0, p1, IM_COL32(90, 255, 120, 255), 3.0f * style::uiScale, 0, 1.5f * style::uiScale); }
-            window->DrawList->AddText(font, fontSize, ImVec2(p0.x + pad, p0.y + pad * 0.5f),
+            gui::menu.drawEntryIcon(name, window->DrawList, ImVec2(p0.x + pad + iconSz * 0.5f, p0.y + pad * 0.5f + fontSize * 0.5f), iconSz);
+            window->DrawList->AddText(font, fontSize, ImVec2(p0.x + pad + iconW, p0.y + pad * 0.5f),
                                       sel ? IM_COL32(255, 90, 90, 255) : IM_COL32(255, 255, 255, 230), name.c_str());
+            if (badge[0]) {
+                window->DrawList->AddText(font, fontSize, ImVec2(p0.x + pad + ts.x - bs.x, p0.y + pad * 0.5f),
+                                          al == autolock::STATE_LOCKED ? IM_COL32(90, 255, 200, 255) : IM_COL32(255, 200, 60, 255), badge);
+            }
         }
     }
 
@@ -886,6 +901,22 @@ namespace ImGui {
             drawBandPlan();
         }
 
+        // CR34L: module overlays on the waterfall (packets, markers ...)
+        if (waterfallVisible) {
+            wfOverlayMin = wfMin;
+            wfOverlayMax = wfMax;
+            WaterfallOverlayArgs oargs;
+            oargs.min = wfMin;
+            oargs.max = wfMax;
+            oargs.lowFreq = lowerFreq;
+            oargs.highFreq = upperFreq;
+            oargs.freqToPixelRatio = (double)dataWidth / viewBandwidth;
+            oargs.window = window;
+            window->DrawList->PushClipRect(wfMin, wfMax, true);
+            onWaterfallOverlay.emit(oargs);
+            window->DrawList->PopClipRect();
+        }
+
         if (!waterfallVisible) {
             buf_mtx.unlock();
             return;
@@ -907,6 +938,32 @@ namespace ImGui {
         return rawFFTs;
     }
 
+    double WaterFall::nowSec() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    bool WaterFall::waterfallTimeToY(double t, float& y) {
+        std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
+        if (!waterfallVisible || wfLineTimes.empty() || waterfallHeight <= 0) { return false; }
+        if (t > wfLineTimes.front()) { t = wfLineTimes.front(); } // newer than the last row: top row
+        if (t < wfLineTimes.back()) { return false; }
+        // times are descending: first row not newer than t
+        auto it = std::lower_bound(wfLineTimes.begin(), wfLineTimes.end(), t, [](double a, double b) { return a > b; });
+        int row = (int)(it - wfLineTimes.begin());
+        float rowH = (wfOverlayMax.y - wfOverlayMin.y) / (float)waterfallHeight;
+        y = wfOverlayMin.y + row * rowH;
+        return true;
+    }
+
+    double WaterFall::waterfallYToTime(float y) {
+        std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
+        if (!waterfallVisible || wfLineTimes.empty() || waterfallHeight <= 0) { return -1.0; }
+        float rowH = (wfOverlayMax.y - wfOverlayMin.y) / (float)waterfallHeight;
+        int row = (int)((y - wfOverlayMin.y) / std::max(rowH, 1e-3f));
+        if (row < 0 || row >= (int)wfLineTimes.size()) { return -1.0; }
+        return wfLineTimes[row];
+    }
+
     void WaterFall::pushFFT() {
         if (rawFFTs == NULL) { return; }
         std::lock_guard<std::recursive_mutex> lck(latestFFTMtx);
@@ -917,6 +974,8 @@ namespace ImGui {
         if (waterfallVisible) {
             doZoom(drawDataStart, drawDataSize, rawFFTSize, dataWidth, &rawFFTs[currentFFTLine * rawFFTSize], latestFFT);
             memmove(&waterfallFb[dataWidth], waterfallFb, dataWidth * (waterfallHeight - 1) * sizeof(uint32_t));
+            wfLineTimes.push_front(nowSec());
+            while ((int)wfLineTimes.size() > std::max(1, waterfallHeight)) { wfLineTimes.pop_back(); }
             float pixel;
             float dataRange = waterfallMax - waterfallMin;
             for (int j = 0; j < dataWidth; j++) {

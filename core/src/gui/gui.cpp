@@ -6,4 +6,6 @@ namespace gui {
     FrequencySelect freqSelect;
     ThemeManager themeManager;
     Menu menu;
+    SidePanel sidePanel;
+    ControlBar controlBar;
 };

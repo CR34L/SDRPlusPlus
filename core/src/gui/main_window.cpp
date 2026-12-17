@@ -27,6 +27,77 @@
 #include <gui/colormaps.h>
 #include <gui/widgets/snr_meter.h>
 #include <utils/cpu_usage.h>
+#include <gui/widgets/cpu_meter.h>
+#include <gui/auto_lock.h>
+#include <module_com.h>
+#include "../../../decoder_modules/radio/src/radio_interface.h"
+
+// CR34L: coloured badges for the selected VFO (mode, bandwidth) in the top bar
+static void drawBadge(const char* text, ImVec4 col, float height, const char* tooltip) {
+    ImVec2 ts = ImGui::CalcTextSize(text);
+    float padX = 7.0f * style::uiScale;
+    ImVec2 size(ts.x + 2.0f * padX, height);
+    ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(size);
+    if (tooltip && ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", tooltip); }
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 p1(p0.x + size.x, p0.y + size.y);
+    float r = 5.0f * style::uiScale;
+    dl->AddRectFilled(p0, p1, ImGui::ColorConvertFloat4ToU32(ImVec4(col.x, col.y, col.z, 0.28f)), r);
+    dl->AddRect(p0, p1, ImGui::ColorConvertFloat4ToU32(col), r, 0, 1.2f * style::uiScale);
+    dl->AddText(ImVec2(p0.x + padX, p0.y + (size.y - ts.y) * 0.5f), ImGui::ColorConvertFloat4ToU32(ImVec4(1, 1, 1, 0.95f)), text);
+}
+
+static std::string formatBandwidth(double bw) {
+    char buf[32];
+    if (bw >= 1e6) { snprintf(buf, sizeof(buf), "%.3g MHz", bw / 1e6); }
+    else if (bw >= 1e3) { snprintf(buf, sizeof(buf), "%.4g kHz", bw / 1e3); }
+    else { snprintf(buf, sizeof(buf), "%.0f Hz", bw); }
+    return buf;
+}
+
+// Mode badge text + colour for a VFO: the radio's demodulation mode, otherwise the decoder type
+static bool vfoModeBadge(const std::string& vfoName, std::string& text, ImVec4& col) {
+    if (vfoName.empty()) { return false; }
+    std::string type = core::modComManager.interfaceExists(vfoName) ? core::modComManager.getModuleName(vfoName) : "";
+    if (type.empty()) {
+        auto it = core::moduleManager.instances.find(vfoName);
+        if (it != core::moduleManager.instances.end() && it->second.module.info && it->second.module.info->name) { type = it->second.module.info->name; }
+    }
+    if (type == "radio") {
+        int mode = -1;
+        core::modComManager.callInterface(vfoName, RADIO_IFACE_CMD_GET_MODE, NULL, &mode);
+        static const char* names[] = { "NFM", "WFM", "AM", "DSB", "USB", "CW", "LSB", "RAW" };
+        static const ImVec4 cols[] = {
+            ImVec4(0.25f, 0.55f, 0.95f, 1), ImVec4(0.60f, 0.40f, 0.85f, 1), ImVec4(0.93f, 0.53f, 0.13f, 1), ImVec4(0.10f, 0.66f, 0.70f, 1),
+            ImVec4(0.18f, 0.68f, 0.38f, 1), ImVec4(0.95f, 0.75f, 0.15f, 1), ImVec4(0.35f, 0.75f, 0.30f, 1), ImVec4(0.55f, 0.55f, 0.55f, 1)
+        };
+        if (mode < 0 || mode > 7) { return false; }
+        text = names[mode];
+        col = cols[mode];
+        return true;
+    }
+    static const std::map<std::string, std::pair<const char*, ImVec4>> decoders = {
+        { "tetra_demodulator", { "TETRA", ImVec4(0.93f, 0.53f, 0.13f, 1) } },
+        { "digital_voice_decoder", { "DMR/P25", ImVec4(0.90f, 0.35f, 0.35f, 1) } },
+        { "ism_decoder", { "ISM", ImVec4(0.95f, 0.70f, 0.15f, 1) } },
+        { "aprs_decoder", { "APRS", ImVec4(0.30f, 0.80f, 0.55f, 1) } },
+        { "pager_decoder", { "PAGER", ImVec4(0.85f, 0.32f, 0.72f, 1) } },
+        { "m17_decoder", { "M17", ImVec4(0.90f, 0.35f, 0.35f, 1) } },
+        { "meteor_demodulator", { "LRPT", ImVec4(0.35f, 0.75f, 0.95f, 1) } },
+    };
+    auto d = decoders.find(type);
+    if (d != decoders.end()) {
+        text = d->second.first;
+        col = d->second.second;
+        return true;
+    }
+    if (type.empty()) { return false; }
+    text = type;
+    for (auto& ch : text) { ch = (ch == '_') ? ' ' : toupper(ch); }
+    col = ImVec4(0.55f, 0.55f, 0.55f, 1);
+    return true;
+}
 #include <gui/tuner.h>
 
 void MainWindow::init() {
@@ -79,6 +150,27 @@ void MainWindow::init() {
         gui::menu.order.push_back(opt);
     }
 
+    // CR34L: radio controls moved to the control bar; collapse the radio entries in
+    // the sidebar once (the user can open them again, that is remembered)
+    core::configManager.acquire();
+    bool cbChanged = false;
+    if (!core::configManager.conf.contains("controlBarIntroduced")) {
+        cbChanged = true;
+        json& insts = core::configManager.conf["moduleInstances"];
+        for (auto& opt : gui::menu.order) {
+            if (insts.contains(opt.name) && insts[opt.name].contains("module") && insts[opt.name]["module"] == "radio") { opt.open = false; }
+        }
+        // the stored order too, it is only rewritten when the menu changes
+        for (auto& elem : core::configManager.conf["menuElements"]) {
+            if (elem.contains("name") && elem["name"].is_string()) {
+                std::string n = elem["name"];
+                if (insts.contains(n) && insts[n].contains("module") && insts[n]["module"] == "radio") { elem["open"] = false; }
+            }
+        }
+        core::configManager.conf["controlBarIntroduced"] = true;
+    }
+    core::configManager.release(cbChanged);
+
     gui::menu.registerEntry("Source", sourcemenu::draw, NULL);
     gui::menu.registerEntry("Sinks", sinkmenu::draw, NULL);
     gui::menu.registerEntry("Band Plan", bandplanmenu::draw, NULL);
@@ -86,6 +178,11 @@ void MainWindow::init() {
     gui::menu.registerEntry("Theme", thememenu::draw, NULL);
     gui::menu.registerEntry("VFO Color", vfo_color_menu::draw, NULL);
     gui::menu.registerEntry("Module Manager", module_manager_menu::draw, NULL);
+    autolock::init();
+    if (core::configManager.conf.contains("sidePanelWidth")) {
+        gui::sidePanel.setWidth((float)core::configManager.conf["sidePanelWidth"] * style::uiScale);
+    }
+    gui::menu.registerEntry("Auto Lock", autolock::drawMenu, NULL);
 
     gui::freqSelect.init();
 
@@ -393,6 +490,28 @@ void MainWindow::draw() {
 
     ImGui::SameLine();
 
+    // mode + bandwidth of the selected VFO as badges
+    {
+        std::string vfoName = gui::waterfall.selectedVFO;
+        auto vit = gui::waterfall.vfos.find(vfoName);
+        if (vit != gui::waterfall.vfos.end()) {
+            float bh = ImGui::GetTextLineHeight() + 8.0f * style::uiScale;
+            float y = origY + (btnSize.y + 10.0f * style::uiScale - bh) * 0.5f;
+            std::string modeText;
+            ImVec4 modeCol;
+            if (vfoModeBadge(vfoName, modeText, modeCol)) {
+                ImGui::SetCursorPosY(y);
+                std::string tip = "VFO: " + vfoName;
+                drawBadge(modeText.c_str(), modeCol, bh, tip.c_str());
+                ImGui::SameLine(0, 5.0f * style::uiScale);
+            }
+            ImGui::SetCursorPosY(y);
+            std::string bwText = formatBandwidth(vit->second->bandwidth);
+            drawBadge(bwText.c_str(), ImVec4(0.45f, 0.60f, 0.80f, 1), bh, "VFO bandwidth");
+            ImGui::SameLine(0, 10.0f * style::uiScale);
+        }
+    }
+
     // "Add to bookmarks" button: a ribbon with a plus, turns into a green check for a
     // moment after a click so it's clear the frequency was stored
     {
@@ -468,23 +587,29 @@ void MainWindow::draw() {
 
     ImGui::SameLine();
 
-    // CR34L: process CPU load (100 % = one core, like Activity Monitor), left of the SNR meter
-    float cpu = cpu_usage::percent();
-    char cpuBuf[32];
-    snprintf(cpuBuf, sizeof(cpuBuf), "CPU %3.0f%%", cpu);
-    float cpuW = ImGui::CalcTextSize("CPU 0000%").x + 12.0f * style::uiScale;
+    // CR34L: CPU load of SDR++ and its child processes as an S-meter style bar,
+    // 0..100 % of the whole machine (all cores), left of the SNR meter
+    float cpuAll = std::clamp(cpu_usage::percent() / cpu_usage::coreCount(), 0.0f, 100.0f);
+    float cpuLabelW = ImGui::CalcTextSize("CPU 100%").x + 6.0f * style::uiScale;
+    float cpuMeterW = 200.0f * style::uiScale;
+    float cpuW = cpuLabelW + cpuMeterW + 18.0f * style::uiScale;
 
     int snrOffset = 87.0f * style::uiScale;
     int snrWidth = std::clamp<int>(ImGui::GetWindowSize().x - ImGui::GetCursorPosX() - snrOffset - cpuW, 100.0f * style::uiScale, 300.0f * style::uiScale);
     int snrPos = std::max<int>(ImGui::GetWindowSize().x - (snrWidth + snrOffset), ImGui::GetCursorPosX() + cpuW);
 
     ImGui::SetCursorPosX(snrPos - cpuW);
-    ImGui::SetCursorPosY(origY + (8.0f * style::uiScale));
-    float perCore = cpu / cpu_usage::coreCount();
-    ImVec4 cpuCol = perCore >= 75.0f ? ImVec4(0.95f, 0.25f, 0.25f, 1.0f) : (perCore >= 50.0f ? ImVec4(0.95f, 0.75f, 0.2f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
-    ImGui::TextColored(cpuCol, "%s", cpuBuf);
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("SDR++ CPU load: %.0f %% (100 %% = one core)\n%.0f %% of all %d cores", cpu, perCore, cpu_usage::coreCount());
+    ImGui::SetCursorPosY(origY + (5.0f * style::uiScale) + (10.0f * style::uiScale - ImGui::GetTextLineHeight()) * 0.5f);
+    ImGui::Text("CPU %3.0f%%", cpuAll);
+    bool cpuHover = ImGui::IsItemHovered();
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(snrPos - cpuW + cpuLabelW);
+    ImGui::SetCursorPosY(origY + (5.0f * style::uiScale));
+    ImGui::SetNextItemWidth(cpuMeterW);
+    ImGui::CPUMeter(cpuAll);
+    if (cpuHover || ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("SDR++ CPU load (incl. child processes): %.0f %% of all %d cores\n= %.0f %% of one core",
+                          cpuAll, cpu_usage::coreCount(), cpu_usage::percent());
     }
     ImGui::SameLine();
 
@@ -513,6 +638,10 @@ void MainWindow::draw() {
 
     // Reset waterfall lock
     lockWaterfallControls = showCredits;
+
+    // CR34L: second bar with the selected VFO's controls
+    ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x);
+    gui::controlBar.draw(ImGui::GetWindowSize().x - 2.0f * ImGui::GetStyle().WindowPadding.x);
 
     // Handle menu resize
     ImVec2 winSize = ImGui::GetWindowSize();
@@ -612,7 +741,43 @@ void MainWindow::draw() {
 
     ImGui::BeginChild("Waterfall");
 
-    gui::waterfall.draw();
+    // CR34L: auto-lock VFOs onto transmissions (before drawing, so the VFOs are current)
+    autolock::process();
+
+    // CR34L: docked side panel on the right; the waterfall shrinks to make room
+    if (gui::sidePanel.anyOpen()) {
+        ImVec2 avail = ImGui::GetContentRegionAvail();
+        float splitW = 6.0f * style::uiScale;
+        float minWf = 300.0f * style::uiScale;
+        float pw = std::clamp(gui::sidePanel.getWidth(), 200.0f * style::uiScale, std::max(200.0f * style::uiScale, avail.x - minWf));
+
+        ImGui::BeginChild("##sdrpp_wf_area", ImVec2(avail.x - pw - splitW, avail.y), false);
+        gui::waterfall.draw();
+        ImGui::EndChild();
+
+        // splitter: drag to resize the panel
+        ImGui::SameLine(0, 0);
+        ImVec2 sp = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("##sdrpp_side_split", ImVec2(splitW, avail.y));
+        bool act = ImGui::IsItemActive(), hov = ImGui::IsItemHovered();
+        if (act || hov) { ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW); }
+        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(sp.x + splitW * 0.35f, sp.y), ImVec2(sp.x + splitW * 0.65f, sp.y + avail.y),
+                                                 ImGui::GetColorU32(act ? ImGuiCol_SeparatorActive : (hov ? ImGuiCol_SeparatorHovered : ImGuiCol_Separator)));
+        if (act && ImGui::GetIO().MouseDelta.x != 0.0f) {
+            gui::sidePanel.setWidth(std::clamp(pw - ImGui::GetIO().MouseDelta.x, 200.0f * style::uiScale, std::max(200.0f * style::uiScale, avail.x - minWf)));
+        }
+        if (ImGui::IsItemDeactivated()) {
+            core::configManager.acquire();
+            core::configManager.conf["sidePanelWidth"] = gui::sidePanel.getWidth() / style::uiScale;
+            core::configManager.release(true);
+        }
+
+        ImGui::SameLine(0, 0);
+        gui::sidePanel.draw(avail.y);
+    }
+    else {
+        gui::waterfall.draw();
+    }
 
     ImGui::EndChild();
 

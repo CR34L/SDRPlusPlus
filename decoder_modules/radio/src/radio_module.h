@@ -132,6 +132,7 @@ public:
 
         // Register the menu
         gui::menu.registerEntry(name, menuHandler, this, this);
+        gui::controlBar.registerControls(name, toolbarHandler, this); // CR34L: controls in the bar under the top bar
 
         // Register the module interface
         core::modComManager.registerInterface("radio", name, moduleInterfaceHandler, this);
@@ -140,6 +141,7 @@ public:
     ~RadioModule() {
         core::modComManager.unregisterInterface(name);
         gui::menu.removeEntry(name);
+        gui::controlBar.removeControls(name);
         stream.stop();
         if (enabled) {
             disable();
@@ -320,69 +322,163 @@ private:
             config.conf[_this->name]["advancedOpen"] = advOpen;
             config.release(true);
         }
-        if (advOpen) {
-            // VFO snap interval
-            ImGui::LeftLabel("Snap Interval");
-            ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-            if (ImGui::InputInt(("##_radio_snap_" + _this->name).c_str(), &_this->snapInterval, 1, 100)) {
-                if (_this->snapInterval < 1) { _this->snapInterval = 1; }
-                _this->vfo->setSnapInterval(_this->snapInterval);
-                config.acquire();
-                config.conf[_this->name][_this->selectedDemod->getName()]["snapInterval"] = _this->snapInterval;
-                config.release(true);
-            }
-
-            // Deemphasis mode
-            if (_this->deempAllowed) {
-                ImGui::LeftLabel("De-emphasis");
-                ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-                if (ImGui::Combo(("##_radio_wfm_deemp_" + _this->name).c_str(), &_this->deempId, _this->deempModes.txt)) {
-                    _this->setDeemphasisMode(_this->deempModes[_this->deempId]);
-                }
-            }
-
-            // Noise blanker
-            if (_this->nbAllowed) {
-                if (ImGui::Checkbox(("Noise blanker (W.I.P.)##_radio_nb_ena_" + _this->name).c_str(), &_this->nbEnabled)) {
-                    _this->setNBEnabled(_this->nbEnabled);
-                }
-                if (!_this->nbEnabled && _this->enabled) { style::beginDisabled(); }
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-                if (ImGui::SliderFloat(("##_radio_nb_lvl_" + _this->name).c_str(), &_this->nbLevel, _this->MIN_NB, _this->MAX_NB, "%.3fdB")) {
-                    _this->setNBLevel(_this->nbLevel);
-                }
-                if (!_this->nbEnabled && _this->enabled) { style::endDisabled(); }
-            }
-
-            // FM IF Noise Reduction
-            if (_this->FMIFNRAllowed) {
-                if (ImGui::Checkbox(("IF Noise Reduction##_radio_fmifnr_ena_" + _this->name).c_str(), &_this->FMIFNREnabled)) {
-                    _this->setFMIFNREnabled(_this->FMIFNREnabled);
-                }
-                if (_this->selectedDemodID == RADIO_DEMOD_NFM) {
-                    if (!_this->FMIFNREnabled && _this->enabled) { style::beginDisabled(); }
-                    ImGui::SameLine();
-                    ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-                    if (ImGui::Combo(("##_radio_fmifnr_ena_" + _this->name).c_str(), &_this->fmIFPresetId, _this->ifnrPresets.txt)) {
-                        _this->setIFNRPreset(_this->ifnrPresets[_this->fmIFPresetId]);
-                    }
-                    if (!_this->FMIFNREnabled && _this->enabled) { style::endDisabled(); }
-                }
-            }
-
-            // High pass
-            if (_this->highPassAllowed) {
-                if (ImGui::Checkbox(("High Pass##_radio_hpf_" + _this->name).c_str(), &_this->highPass)) {
-                    _this->setHighPass(_this->highPass);
-                }
-            }
-
-            // Demodulator specific menu
-            _this->selectedDemod->showMenu();
-        }
+        if (advOpen) { drawAdvanced(_this, menuWidth); }
 
         if (!_this->enabled) { style::endDisabled(); }
+    }
+
+    // Rarely touched settings: snap, de-emphasis, noise blanker, IF NR, high pass and
+    // the demodulator's own options. Used by the sidebar "Advanced" section and the
+    // control bar's "More" popup.
+    static void drawAdvanced(RadioModule* _this, float menuWidth) {
+        // VFO snap interval
+        ImGui::LeftLabel("Snap Interval");
+        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+        if (ImGui::InputInt(("##_radio_snap_" + _this->name).c_str(), &_this->snapInterval, 1, 100)) {
+            if (_this->snapInterval < 1) { _this->snapInterval = 1; }
+            _this->vfo->setSnapInterval(_this->snapInterval);
+            config.acquire();
+            config.conf[_this->name][_this->selectedDemod->getName()]["snapInterval"] = _this->snapInterval;
+            config.release(true);
+        }
+
+        // Deemphasis mode
+        if (_this->deempAllowed) {
+            ImGui::LeftLabel("De-emphasis");
+            ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+            if (ImGui::Combo(("##_radio_wfm_deemp_" + _this->name).c_str(), &_this->deempId, _this->deempModes.txt)) {
+                _this->setDeemphasisMode(_this->deempModes[_this->deempId]);
+            }
+        }
+
+        // Noise blanker
+        if (_this->nbAllowed) {
+            if (ImGui::Checkbox(("Noise blanker (W.I.P.)##_radio_nb_ena_" + _this->name).c_str(), &_this->nbEnabled)) {
+                _this->setNBEnabled(_this->nbEnabled);
+            }
+            if (!_this->nbEnabled && _this->enabled) { style::beginDisabled(); }
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+            if (ImGui::SliderFloat(("##_radio_nb_lvl_" + _this->name).c_str(), &_this->nbLevel, _this->MIN_NB, _this->MAX_NB, "%.3fdB")) {
+                _this->setNBLevel(_this->nbLevel);
+            }
+            if (!_this->nbEnabled && _this->enabled) { style::endDisabled(); }
+        }
+
+        // FM IF Noise Reduction
+        if (_this->FMIFNRAllowed) {
+            if (ImGui::Checkbox(("IF Noise Reduction##_radio_fmifnr_ena_" + _this->name).c_str(), &_this->FMIFNREnabled)) {
+                _this->setFMIFNREnabled(_this->FMIFNREnabled);
+            }
+            if (_this->selectedDemodID == RADIO_DEMOD_NFM) {
+                if (!_this->FMIFNREnabled && _this->enabled) { style::beginDisabled(); }
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+                if (ImGui::Combo(("##_radio_fmifnr_ena_" + _this->name).c_str(), &_this->fmIFPresetId, _this->ifnrPresets.txt)) {
+                    _this->setIFNRPreset(_this->ifnrPresets[_this->fmIFPresetId]);
+                }
+                if (!_this->FMIFNREnabled && _this->enabled) { style::endDisabled(); }
+            }
+        }
+
+        // High pass
+        if (_this->highPassAllowed) {
+            if (ImGui::Checkbox(("High Pass##_radio_hpf_" + _this->name).c_str(), &_this->highPass)) {
+                _this->setHighPass(_this->highPass);
+            }
+        }
+
+        // Demodulator specific menu
+        _this->selectedDemod->showMenu();
+    }
+
+    // CR34L: one row in the control bar: mode buttons, bandwidth, squelch, "More"
+    static void toolbarHandler(void* ctx) {
+        RadioModule* _this = (RadioModule*)ctx;
+        if (!_this->enabled) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("disabled");
+            return;
+        }
+        ImGuiStyle& st = ImGui::GetStyle();
+        const float sc = style::uiScale;
+
+        // modes
+        static const char* modeNames[8] = { "NFM", "AM", "USB", "LSB", "WFM", "DSB", "CW", "RAW" };
+        static const int modeIds[8] = { RADIO_DEMOD_NFM, RADIO_DEMOD_AM, RADIO_DEMOD_USB, RADIO_DEMOD_LSB,
+                                        RADIO_DEMOD_WFM, RADIO_DEMOD_DSB, RADIO_DEMOD_CW, RADIO_DEMOD_RAW };
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f * sc, st.ItemSpacing.y));
+        for (int i = 0; i < 8; i++) {
+            if (i) { ImGui::SameLine(); }
+            bool active = (_this->selectedDemodID == modeIds[i]);
+            if (active) {
+                ImGui::PushStyleColor(ImGuiCol_Button, st.Colors[ImGuiCol_SliderGrab]);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, st.Colors[ImGuiCol_SliderGrabActive]);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, st.Colors[ImGuiCol_SliderGrabActive]);
+            }
+            if (ImGui::Button((std::string(modeNames[i]) + "##_radio_tb_mode_" + _this->name).c_str(), ImVec2(44.0f * sc, 0)) && !active) {
+                _this->selectDemodByID((DemodID)modeIds[i]);
+            }
+            if (active) { ImGui::PopStyleColor(3); }
+        }
+        ImGui::PopStyleVar();
+
+        // bandwidth
+        if (!_this->bandwidthLocked) {
+            ImGui::SameLine(0, 14.0f * sc);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("BW");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(150.0f * sc);
+            if (ImGui::InputFloat(("##_radio_tb_bw_" + _this->name).c_str(), &_this->bandwidth, 100, 1000, "%.0f Hz")) {
+                _this->bandwidth = std::clamp<float>(_this->bandwidth, _this->minBandwidth, _this->maxBandwidth);
+                _this->setBandwidth(_this->bandwidth);
+            }
+        }
+
+        // squelch
+        if (_this->squelchAllowed) {
+            ImGui::SameLine(0, 14.0f * sc);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("SQL");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(95.0f * sc);
+            if (ImGui::Combo(("##_radio_tb_sql_mode_" + _this->name).c_str(), &_this->squelchModeId, _this->squelchModes.txt)) {
+                _this->setSquelchMode(_this->squelchModes[_this->squelchModeId]);
+            }
+            int sqm = _this->squelchModes[_this->squelchModeId];
+            if (sqm == SQUELCH_MODE_POWER) {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(150.0f * sc);
+                if (ImGui::SliderFloat(("##_radio_tb_sql_lvl_" + _this->name).c_str(), &_this->squelchLevel, _this->MIN_SQUELCH, _this->MAX_SQUELCH, "%.1f dB")) {
+                    _this->setSquelchLevel(_this->squelchLevel);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button(("Set##_radio_tb_sql_set_" + _this->name).c_str())) {
+                    _this->setSquelchLevel(_this->powerSquelch.getLevel() - 2.0f);
+                }
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Set the squelch to the level right now (2 dB below it)"); }
+            }
+            else if (sqm == SQUELCH_MODE_CTCSS_MUTE) {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(100.0f * sc);
+                if (ImGui::Combo(("##_radio_tb_ctcss_" + _this->name).c_str(), &_this->ctcssToneId, _this->ctcssTones.txt)) {
+                    _this->setCTCSSTone(_this->ctcssTones[_this->ctcssToneId]);
+                }
+            }
+        }
+
+        // everything else in a popup
+        ImGui::SameLine(0, 14.0f * sc);
+        if (ImGui::Button(("More...##_radio_tb_more_" + _this->name).c_str())) {
+            ImGui::OpenPopup(("##_radio_tb_more_pop_" + _this->name).c_str());
+        }
+        if (ImGui::BeginPopup(("##_radio_tb_more_pop_" + _this->name).c_str())) {
+            ImGui::TextDisabled("%s - advanced", _this->name.c_str());
+            ImGui::Separator();
+            drawAdvanced(_this, 320.0f * sc);
+            ImGui::EndPopup();
+        }
     }
 
     demod::Demodulator* instantiateDemod(DemodID id) {

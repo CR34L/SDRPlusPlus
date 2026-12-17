@@ -33,6 +33,7 @@ namespace burst_capture {
         int id = 0;
         std::string time;          // local time of the start
         std::chrono::steady_clock::time_point seen;
+        double tStart = 0, tEnd = 0;  // steady clock seconds (the waterfall's time base)
         double freq = 0;           // Hz
         double width = 0;          // occupied bandwidth, Hz
         double duration = 0;       // s, of the active part
@@ -65,6 +66,8 @@ namespace burst_capture {
         std::atomic<float> mergeHz{ 25000.0f }; // parts closer than this are one signal
                                                // (FSK tones, keying splatter)
     };
+
+    inline double steadySec() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
     class Engine {
     public:
@@ -174,6 +177,8 @@ namespace burst_capture {
                 j.iq.resize(total - a);
                 for (uint64_t i = a; i < total; i++) { j.iq[i - a] = ring[i % L]; }
                 j.fsIn = ringFs;
+                j.tEnd = steadySec();
+                j.tStart = j.tEnd - (double)(total - a) / ringFs;
             }
             const double center = centerFreq ? centerFreq() : 0;
             j.offset = freq - center;
@@ -259,6 +264,7 @@ namespace burst_capture {
             float snr;
             bool continuous;
             std::chrono::system_clock::time_point when;
+            double tStart = 0, tEnd = 0;  // steady clock seconds
         };
 
         std::atomic<bool> running{ false };
@@ -582,6 +588,9 @@ namespace burst_capture {
                 if (b <= a + 64) { return; }
                 j.iq.resize(b - a);
                 for (uint64_t i = a; i < b; i++) { j.iq[i - a] = ring[i % L]; }
+                const double now = steadySec();
+                j.tStart = now - (double)(total - std::min(total, s0)) / fs;
+                j.tEnd = now - (double)(total - std::min(total, s1)) / fs;
             }
             j.fsIn = fs;
             j.offset = e.freq - e.center;
@@ -863,6 +872,8 @@ namespace burst_capture {
         Capture process(Job& j) {
             Capture c;
             c.seen = std::chrono::steady_clock::now();
+            c.tStart = j.tStart;
+            c.tEnd = j.tEnd;
             c.freq = j.freq;
             c.width = j.width;
             c.snr = j.snr;
