@@ -111,6 +111,10 @@ public:
 
     std::vector<std::string> getStreamNames();
 
+    // CR34L: audio activity of a stream, measured before volume/mute
+    float getStreamLevel(std::string name);   // peak of the last ~100 ms, 0..1
+    bool isStreamActive(std::string name);    // audio above the threshold within the last 300 ms
+
     Event<std::string> onSinkProviderRegistered;
     Event<std::string> onSinkProviderUnregister;
     Event<std::string> onSinkProviderUnregistered;

@@ -64,6 +64,8 @@ bundle_install_binary $BUNDLE $BUNDLE/Contents/Plugins $BUILD_DIR/decoder_module
 bundle_install_binary $BUNDLE $BUNDLE/Contents/Plugins $BUILD_DIR/decoder_modules/meteor_demodulator/meteor_demodulator.dylib || true
 bundle_install_binary $BUNDLE $BUNDLE/Contents/Plugins $BUILD_DIR/decoder_modules/apt_decoder/apt_decoder.dylib || true
 bundle_install_binary $BUNDLE $BUNDLE/Contents/Plugins $BUILD_DIR/decoder_modules/tetra_demodulator/tetra_demodulator.dylib || true
+# per-instance TETRA decoder library, loaded by the module at runtime
+bundle_install_binary $BUNDLE $BUNDLE/Contents/Frameworks $BUILD_DIR/decoder_modules/tetra_demodulator/libtetradec.dylib || true
 bundle_install_binary $BUNDLE $BUNDLE/Contents/Plugins $BUILD_DIR/decoder_modules/radio/radio.dylib || true
 
 # Misc modules

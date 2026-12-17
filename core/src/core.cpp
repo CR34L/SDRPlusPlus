@@ -165,6 +165,8 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["menuElements"][7]["open"] = true;
 
     defConfig["menuWidth"] = 300;
+    defConfig["menuTab"] = 0;
+    defConfig["menuTabOverrides"] = json::object();
     defConfig["min"] = -120.0;
 
     // Module instances

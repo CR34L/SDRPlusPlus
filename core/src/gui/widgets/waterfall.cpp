@@ -7,6 +7,7 @@
 #include <utils/flog.h>
 #include <gui/gui.h>
 #include <gui/style.h>
+#include <signal_path/signal_path.h>
 
 float DEFAULT_COLOR_MAP[][3] = {
     { 0x00, 0x00, 0x20 },
@@ -229,6 +230,25 @@ namespace ImGui {
     void WaterFall::drawVFOs() {
         for (auto const& [name, vfo] : vfos) {
             vfo->draw(window, name == selectedVFO);
+        }
+
+        // CR34L: label every VFO with its name (not only in the hover tooltip)
+        ImFont* font = ImGui::GetFont();
+        float fontSize = ImGui::GetFontSize();
+        float pad = 3.0f * style::uiScale;
+        for (auto const& [name, vfo] : vfos) {
+            if (vfo->rectMax.x - vfo->rectMin.x < 1.0f) { continue; } // VFO outside the visible span
+            ImVec2 ts = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, name.c_str());
+            float cx = (vfo->rectMin.x + vfo->rectMax.x) * 0.5f;
+            ImVec2 p0 = ImVec2(roundf(cx - ts.x * 0.5f - pad), vfo->rectMin.y + pad);
+            ImVec2 p1 = ImVec2(p0.x + ts.x + 2.0f * pad, p0.y + ts.y + pad);
+            bool sel = (name == selectedVFO);
+            // green label while this VFO's audio stream carries sound
+            bool talking = sigpath::sinkManager.isStreamActive(name);
+            window->DrawList->AddRectFilled(p0, p1, talking ? IM_COL32(30, 150, 60, 220) : IM_COL32(0, 0, 0, 160), 3.0f * style::uiScale);
+            if (talking) { window->DrawList->AddRect(p0, p1, IM_COL32(90, 255, 120, 255), 3.0f * style::uiScale, 0, 1.5f * style::uiScale); }
+            window->DrawList->AddText(font, fontSize, ImVec2(p0.x + pad, p0.y + pad * 0.5f),
+                                      sel ? IM_COL32(255, 90, 90, 255) : IM_COL32(255, 255, 255, 230), name.c_str());
         }
     }
 

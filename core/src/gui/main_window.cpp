@@ -26,6 +26,7 @@
 #include <gui/dialogs/loading_screen.h>
 #include <gui/colormaps.h>
 #include <gui/widgets/snr_meter.h>
+#include <utils/cpu_usage.h>
 #include <gui/tuner.h>
 
 void MainWindow::init() {
@@ -37,6 +38,14 @@ void MainWindow::init() {
 
     core::configManager.acquire();
     json menuElements = core::configManager.conf["menuElements"];
+    if (core::configManager.conf.contains("menuTab") && core::configManager.conf["menuTab"].is_number_integer()) {
+        gui::menu.activeTab = std::clamp<int>(core::configManager.conf["menuTab"], 0, Menu::_TAB_COUNT - 1);
+    }
+    if (core::configManager.conf.contains("menuTabOverrides") && core::configManager.conf["menuTabOverrides"].is_object()) {
+        for (auto& [k, v] : core::configManager.conf["menuTabOverrides"].items()) {
+            if (v.is_number_integer()) { gui::menu.tabOverrides[k] = v; }
+        }
+    }
     std::string modulesDir = core::configManager.conf["modulesDirectory"];
     std::string resourcesDir = core::configManager.conf["resourcesDirectory"];
     core::configManager.release();
@@ -384,6 +393,54 @@ void MainWindow::draw() {
 
     ImGui::SameLine();
 
+    // "Add to bookmarks" button: a ribbon with a plus, turns into a green check for a
+    // moment after a click so it's clear the frequency was stored
+    {
+        static double bookmarkedAt = -10.0;
+        bool canBm = gui::freqSelect.canBookmark();
+        ImVec2 bmSize = ImVec2(btnSize.x + 10.0f * style::uiScale, btnSize.y + 10.0f * style::uiScale);
+        ImGui::SetCursorPosY(origY);
+        ImVec2 p0 = ImGui::GetCursorScreenPos();
+        if (!canBm) { style::beginDisabled(); }
+        if (ImGui::InvisibleButton("##sdrpp_add_bookmark", bmSize) && canBm) {
+            gui::freqSelect.addBookmark();
+            bookmarkedAt = ImGui::GetTime();
+        }
+        bool hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+        if (!canBm) { style::endDisabled(); }
+        if (hovered) {
+            ImGui::SetTooltip(canBm ? "Add current frequency to bookmarks" : "Frequency Manager module is not loaded");
+        }
+
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        bool justAdded = (ImGui::GetTime() - bookmarkedAt) < 1.5;
+        ImVec4 base = justAdded ? ImVec4(0.18f, 0.68f, 0.38f, 1.0f) : textCol;
+        if (!canBm) { base.w *= 0.4f; }
+        ImU32 col = ImGui::ColorConvertFloat4ToU32(base);
+        if (hovered && canBm) {
+            dl->AddRectFilled(p0, ImVec2(p0.x + bmSize.x, p0.y + bmSize.y), ImGui::GetColorU32(ImGuiCol_ButtonHovered), 4.0f * style::uiScale);
+        }
+        float th = 2.0f * style::uiScale;
+        float s = btnSize.x;
+        ImVec2 o = ImVec2(p0.x + 5.0f * style::uiScale, p0.y + 5.0f * style::uiScale);
+        // Ribbon outline
+        ImVec2 rib[] = { ImVec2(o.x + s * 0.22f, o.y + s * 0.08f), ImVec2(o.x + s * 0.78f, o.y + s * 0.08f),
+                         ImVec2(o.x + s * 0.78f, o.y + s * 0.92f), ImVec2(o.x + s * 0.50f, o.y + s * 0.70f),
+                         ImVec2(o.x + s * 0.22f, o.y + s * 0.92f) };
+        dl->AddPolyline(rib, 5, col, ImDrawFlags_Closed, th);
+        ImVec2 c = ImVec2(o.x + s * 0.5f, o.y + s * 0.38f);
+        if (justAdded) {
+            dl->AddLine(ImVec2(c.x - s * 0.14f, c.y), ImVec2(c.x - s * 0.03f, c.y + s * 0.11f), col, th);
+            dl->AddLine(ImVec2(c.x - s * 0.03f, c.y + s * 0.11f), ImVec2(c.x + s * 0.15f, c.y - s * 0.10f), col, th);
+        }
+        else {
+            dl->AddLine(ImVec2(c.x - s * 0.13f, c.y), ImVec2(c.x + s * 0.13f, c.y), col, th);
+            dl->AddLine(ImVec2(c.x, c.y - s * 0.13f), ImVec2(c.x, c.y + s * 0.13f), col, th);
+        }
+    }
+
+    ImGui::SameLine();
+
     ImGui::SetCursorPosY(origY);
     if (tuningMode == tuner::TUNER_MODE_CENTER) {
         ImGui::PushID(ImGui::GetID("sdrpp_ena_st_btn"));
@@ -411,9 +468,25 @@ void MainWindow::draw() {
 
     ImGui::SameLine();
 
+    // CR34L: process CPU load (100 % = one core, like Activity Monitor), left of the SNR meter
+    float cpu = cpu_usage::percent();
+    char cpuBuf[32];
+    snprintf(cpuBuf, sizeof(cpuBuf), "CPU %3.0f%%", cpu);
+    float cpuW = ImGui::CalcTextSize("CPU 0000%").x + 12.0f * style::uiScale;
+
     int snrOffset = 87.0f * style::uiScale;
-    int snrWidth = std::clamp<int>(ImGui::GetWindowSize().x - ImGui::GetCursorPosX() - snrOffset, 100.0f * style::uiScale, 300.0f * style::uiScale);
-    int snrPos = std::max<int>(ImGui::GetWindowSize().x - (snrWidth + snrOffset), ImGui::GetCursorPosX());
+    int snrWidth = std::clamp<int>(ImGui::GetWindowSize().x - ImGui::GetCursorPosX() - snrOffset - cpuW, 100.0f * style::uiScale, 300.0f * style::uiScale);
+    int snrPos = std::max<int>(ImGui::GetWindowSize().x - (snrWidth + snrOffset), ImGui::GetCursorPosX() + cpuW);
+
+    ImGui::SetCursorPosX(snrPos - cpuW);
+    ImGui::SetCursorPosY(origY + (8.0f * style::uiScale));
+    float perCore = cpu / cpu_usage::coreCount();
+    ImVec4 cpuCol = perCore >= 75.0f ? ImVec4(0.95f, 0.25f, 0.25f, 1.0f) : (perCore >= 50.0f ? ImVec4(0.95f, 0.75f, 0.2f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+    ImGui::TextColored(cpuCol, "%s", cpuBuf);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("SDR++ CPU load: %.0f %% (100 %% = one core)\n%.0f %% of all %d cores", cpu, perCore, cpu_usage::coreCount());
+    }
+    ImGui::SameLine();
 
     ImGui::SetCursorPosX(snrPos);
     ImGui::SetCursorPosY(origY + (5.0f * style::uiScale));
@@ -490,6 +563,10 @@ void MainWindow::draw() {
                 arr[i]["open"] = gui::menu.order[i].open;
             }
             core::configManager.conf["menuElements"] = arr;
+            core::configManager.conf["menuTab"] = gui::menu.activeTab;
+            json ov = json::object();
+            for (auto& [k, v] : gui::menu.tabOverrides) { ov[k] = v; }
+            core::configManager.conf["menuTabOverrides"] = ov;
 
             // Update enabled and disabled modules
             for (auto [_name, inst] : core::moduleManager.instances) {
@@ -506,9 +583,10 @@ void MainWindow::draw() {
             firstMenuRender = false;
         }
 
-        if (ImGui::CollapsingHeader("Debug")) {
+        if (gui::menu.activeTab == Menu::TAB_SYSTEM && ImGui::CollapsingHeader("Debug")) {
             ImGui::Text("Frame time: %.3f ms/frame", ImGui::GetIO().DeltaTime * 1000.0f);
             ImGui::Text("Framerate: %.1f FPS", ImGui::GetIO().Framerate);
+            ImGui::Text("CPU: %.0f %% (%.0f %% of %d cores)", cpu_usage::percent(), cpu_usage::percent() / cpu_usage::coreCount(), cpu_usage::coreCount());
             ImGui::Text("Center Frequency: %.0f Hz", gui::waterfall.getCenterFrequency());
             ImGui::Text("ImGui version: %s", ImGui::GetVersion());
             // Hidden in this fork: source name, demo window, Test Bug, Testing something,

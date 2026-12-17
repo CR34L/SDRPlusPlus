@@ -71,7 +71,8 @@ public:
         strcpy(hostname, std::string(config.conf[name]["hostname"]).c_str());
         port = config.conf[name]["port"];
         bool startNow = config.conf[name]["sending"];
-        showWindow = config.conf[name].contains("infoWindow") ? (bool)config.conf[name]["infoWindow"] : true;
+        showDetails = config.conf[name].contains("details") ? (bool)config.conf[name]["details"] : true;
+        config.conf[name].erase("infoWindow"); // obsolete: the info window is now part of the menu
         config.release(true);
 
         vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, VFO_BANDWIDTH, VFO_SAMPLERATE, VFO_BANDWIDTH, VFO_BANDWIDTH, true);
@@ -115,9 +116,6 @@ public:
         outconv.start();
         stream.start();
         gui::menu.registerEntry(name, menuHandler, this, this);
-        windowHandler.ctx = this;
-        windowHandler.handler = drawWindow;
-        gui::waterfall.onFFTRedraw.bindHandler(&windowHandler);
 
         if(startNow) {
             startNetwork();
@@ -129,14 +127,13 @@ public:
             disable();
         }
         gui::menu.removeEntry(name);
-        gui::waterfall.onFFTRedraw.unbindHandler(&windowHandler);
         sigpath::sinkManager.unregisterStream(name);
     }
 
     void postInit() {}
 
     void enable() {
-        vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, 29000, 36000, 29000, 29000, true);
+        vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, VFO_BANDWIDTH, VFO_SAMPLERATE, VFO_BANDWIDTH, VFO_BANDWIDTH, true);
         mainDemodulator.setInput(vfo->output);
         mainDemodulator.start();
         constDiagSplitter.start();
@@ -237,13 +234,20 @@ private:
         ImGui::EndGroup();
 
         if(_this->decoder_mode == 0) {
-            //OSMO-TETRA: short summary here, everything in the info window
+            //OSMO-TETRA: plain-words summary, full decoder state below it
+            if (!_this->osmotetradecoder.decoderLoaded()) {
+                ImGui::TextColored(ImVec4(0.95f, 0.2f, 0.2f, 1.0f), "Decoder library (libtetradec) not found");
+            }
             _this->drawSummary();
-            if (ImGui::Checkbox(CONCAT("Info window##_tetrademod_win_", _this->name), &_this->showWindow)) {
+            ImGui::SetNextItemOpen(_this->showDetails, ImGuiCond_Once);
+            bool detailsOpen = ImGui::TreeNodeEx(CONCAT("Details##_tetrademod_details_", _this->name), ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
+            if (detailsOpen != _this->showDetails) {
+                _this->showDetails = detailsOpen;
                 config.acquire();
-                config.conf[_this->name]["infoWindow"] = _this->showWindow;
+                config.conf[_this->name]["details"] = detailsOpen;
                 config.release(true);
             }
+            if (detailsOpen) { _this->drawDetails(); }
         } else {
             //NETWORK SYM STREAMING
             ImGui::BoxIndicator(menuWidth, _this->tsfound ? IM_COL32(5, 230, 5, 255) : IM_COL32(230, 5, 5, 255));
@@ -344,132 +348,106 @@ private:
     double sumDl = 0, sumUl = 0;
     std::chrono::steady_clock::time_point sumSeen, sumTrafficSeen;
 
-    // CR34L: separate window with everything the decoder knows
-    static void drawWindow(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
-        TetraDemodulatorModule* _this = (TetraDemodulatorModule*)ctx;
-        if (!_this->showWindow || !_this->enabled || _this->decoder_mode != 0) { return; }
-        ImGui::SetNextWindowSize(ImVec2(460, 560), ImGuiCond_FirstUseEver);
-        bool open = true;
-        if (ImGui::Begin(CONCAT("TETRA##_tetrademod_window_", _this->name), &open)) {
-            _this->drawSummary();
-            ImGui::Separator();
-            float sz = std::min(ImGui::GetContentRegionAvail().x, 220.0f);
-            ImGui::SetNextItemWidth(sz);
-            _this->constDiag.draw();
-            float avg = 1.0f - _this->symbolExtractor.standarderr;
-            ImGui::Text("Signal quality: ");
-            ImGui::SameLine();
-            ImGui::SigQualityMeter(avg, 0.5f, 1.0f);
-            ImGui::Separator();
-            _this->drawDetails();
-        }
-        ImGui::End();
-        if (!open) {
-            _this->showWindow = false;
-            config.acquire();
-            config.conf[_this->name]["infoWindow"] = false;
-            config.release(true);
-        }
+    // Small coloured status square, safe to use inside table cells
+    static void statusBox(ImU32 color) {
+        float sz = ImGui::GetTextLineHeight() * 0.7f;
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float pad = (ImGui::GetTextLineHeight() - sz) * 0.5f;
+        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(p.x, p.y + pad), ImVec2(p.x + sz, p.y + pad + sz), color, 2.0f);
+        ImGui::Dummy(ImVec2(sz, ImGui::GetTextLineHeight()));
     }
 
+    // CR34L: everything the decoder knows that the summary doesn't already show
     void drawDetails() {
-        TetraDemodulatorModule* _this = this;
-        float menuWidth = ImGui::GetContentRegionAvail().x;
-        (void)menuWidth;
-            int dec_st = _this->osmotetradecoder.getRxState();
-            ImGui::BoxIndicator(ImGui::GetFontSize()*2, (dec_st == 0) ? IM_COL32(230, 5, 5, 255) : ((dec_st == 2) ? IM_COL32(5, 230, 5, 255) : IM_COL32(230, 230, 5, 255)));
+        const ImVec4 valCol(0.95f, 0.95f, 0.05f, 1.0f);
+        const ImVec4 onCol(0.05f, 0.95f, 0.05f, 1.0f);
+        const ImVec4 dimCol = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+        const ImU32 red = IM_COL32(230, 5, 5, 255), yellow = IM_COL32(230, 230, 5, 255), green = IM_COL32(5, 230, 5, 255);
+        const ImGuiTableFlags tblFlags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings;
+
+        const int decSt = osmotetradecoder.getRxState();
+        const bool locked = (decSt == 2);
+        const bool crcFail = osmotetradecoder.getLastCrcFail();
+
+        // Decoder lock and last CRC
+        if (ImGui::BeginTable(CONCAT("##_tetrademod_status_", name), 2, tblFlags)) {
+            ImGui::TableNextColumn();
+            statusBox(decSt == 0 ? red : (locked ? green : yellow));
             ImGui::SameLine();
-            ImGui::Text(" Decoder:  %s", (dec_st == 0) ? "Unlocked" : ((dec_st == 2) ? "Locked" : "Know next start"));
-            if(dec_st != 2) {
-                style::beginDisabled();
+            ImGui::TextUnformatted(decSt == 0 ? "Unlocked" : (locked ? "Locked" : "Know next start"));
+            ImGui::TableNextColumn();
+            statusBox(crcFail ? red : green);
+            ImGui::SameLine();
+            ImGui::Text("CRC %s", crcFail ? "FAIL" : "PASS");
+            ImGui::EndTable();
+        }
+
+        if (!locked) { style::beginDisabled(); }
+
+        // TDMA time
+        ImGui::Text("Time");
+        ImGui::SameLine();
+        ImGui::TextColored(valCol, "HF %05d  MF %02d  F %02d", osmotetradecoder.getCurrHyperframe(), osmotetradecoder.getCurrMultiframe(), osmotetradecoder.getCurrFrame());
+
+        // Timeslot contents
+        if (ImGui::BeginTable(CONCAT("##_tetrademod_ts_", name), 4, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_NoSavedSettings)) {
+            for (int i = 0; i < 4; i++) {
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("TS%d", i + 1);
             }
-            ImGui::Text("Hyperframe: "); ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "%05d", _this->osmotetradecoder.getCurrHyperframe()); ImGui::SameLine();
-            ImGui::Text(" | Multiframe: "); ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "%02d", _this->osmotetradecoder.getCurrMultiframe()); ImGui::SameLine();
-            ImGui::Text("| Frame: "); ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "%02d", _this->osmotetradecoder.getCurrFrame());
-            ImGui::Text("Timeslots: ");
-            for(int i = 0; i < 4; i++) {
-                switch(_this->osmotetradecoder.getTimeslotContent(i)) {
-                    case 0:
-                        ImGui::SameLine();
-                        ImGui::TextColored(ImVec4(0.8, 0.8, 0.8, 1.0), "   UL  ");
-                        break;
-                    case 1:
-                        ImGui::SameLine();
-                        ImGui::TextColored(ImVec4(0.95, 0.05, 0.95, 1.0), " DATA  ");
-                        break;
-                    case 2:
-                        ImGui::SameLine();
-                        ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "  NDB  ");
-                        break;
-                    case 3:
-                        ImGui::SameLine();
-                        ImGui::TextColored(ImVec4(0.05, 0.95, 0.95, 1.0), " SYNC  ");
-                        break;
-                    case 4:
-                        ImGui::SameLine();
-                        ImGui::TextColored(ImVec4(0.05, 0.95, 0.05, 1.0), " VOICE ");
-                        break;
+            for (int i = 0; i < 4; i++) {
+                ImGui::TableNextColumn();
+                switch (osmotetradecoder.getTimeslotContent(i)) {
+                    case 1:  ImGui::TextColored(ImVec4(0.95f, 0.05f, 0.95f, 1.0f), "DATA"); break;
+                    case 2:  ImGui::TextColored(ImVec4(0.95f, 0.95f, 0.05f, 1.0f), "NDB"); break;
+                    case 3:  ImGui::TextColored(ImVec4(0.05f, 0.95f, 0.95f, 1.0f), "SYNC"); break;
+                    case 4:  ImGui::TextColored(onCol, "VOICE"); break;
+                    default: ImGui::TextColored(dimCol, "UL"); break;
                 }
             }
-            int crc_failed = _this->osmotetradecoder.getLastCrcFail();
-            if(crc_failed) {
-                ImGui::BoxIndicator(ImGui::GetFontSize()*2, IM_COL32(230, 5, 5, 255));
-                ImGui::SameLine();
-                ImGui::Text(" CRC: "); ImGui::SameLine();
-                ImGui::TextColored(ImVec4(0.95, 0.05, 0.05, 1.0), "FAIL");
-                style::beginDisabled();
-            } else {
-                ImGui::BoxIndicator(ImGui::GetFontSize()*2, IM_COL32(5, 230, 5, 255));
-                ImGui::SameLine();
-                ImGui::Text(" CRC: "); ImGui::SameLine();
-                ImGui::TextColored(ImVec4(0.05, 0.95, 0.05, 1.0), "PASS");
+            ImGui::EndTable();
+        }
+
+        // Carrier usage and random access parameters
+        const int dlUsg = osmotetradecoder.getDlUsage();
+        const int ulUsg = osmotetradecoder.getUlUsage();
+        const char* dlTxt = dlUsg == 0 ? "Unallocated" : dlUsg == 1 ? "Assigned control" : dlUsg == 2 ? "Common control" : dlUsg == 3 ? "Reserved" : "Traffic";
+        if (ImGui::BeginTable(CONCAT("##_tetrademod_usage_", name), 2, tblFlags)) {
+            ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableNextColumn(); ImGui::TextUnformatted("DL usage");
+            ImGui::TableNextColumn(); ImGui::TextColored(valCol, "%s", dlTxt);
+            ImGui::TableNextColumn(); ImGui::TextUnformatted("UL usage");
+            ImGui::TableNextColumn(); ImGui::TextColored(valCol, "%s", ulUsg == 0 ? "Unallocated" : "Traffic");
+            ImGui::TableNextColumn(); ImGui::TextUnformatted("Access");
+            ImGui::TableNextColumn(); ImGui::TextColored(valCol, "%c/%d  %c/%d", osmotetradecoder.getAccess1Code(), osmotetradecoder.getAccess1(),
+                                                         osmotetradecoder.getAccess2Code(), osmotetradecoder.getAccess2());
+            ImGui::EndTable();
+        }
+
+        // Cell capabilities from the SYSINFO: lit when set, greyed out when not
+        struct Flag { const char* label; bool on; };
+        const Flag flags[] = {
+            { "Voice", osmotetradecoder.getVoiceService() },
+            { "Circuit data", osmotetradecoder.getCircuitData() },
+            { "SNDCP", osmotetradecoder.getSndcpData() },
+            { "Adv. link", osmotetradecoder.getAdvancedLink() },
+            { "Normal mode", osmotetradecoder.getNormalMode() },
+            { "Never min.", osmotetradecoder.getNeverMinimumMode() },
+            { "Migration", osmotetradecoder.getMigrationSupported() },
+            { "Priority cell", osmotetradecoder.getPriorityCell() },
+            { "Reg. req.", osmotetradecoder.getRegMandatory() },
+            { "Dereg. req.", osmotetradecoder.getDeregMandatory() },
+        };
+        if (ImGui::BeginTable(CONCAT("##_tetrademod_flags_", name), 3, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoSavedSettings)) {
+            for (const Flag& f : flags) {
+                ImGui::TableNextColumn();
+                ImGui::TextColored(f.on ? onCol : dimCol, "%s", f.label);
             }
-            int dl_usg = _this->osmotetradecoder.getDlUsage();
-            int ul_usg = _this->osmotetradecoder.getUlUsage();
-            ImGui::Text("DL:");ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "%7.3f", ((float)_this->osmotetradecoder.getDlFreq()/1000000.0f));ImGui::SameLine();
-            ImGui::Text(" MHz ");ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), (dl_usg == 0 ? "Unalloc" : (dl_usg == 1 ? "Assigned ctl" : (dl_usg == 2 ? "Common ctl" : (dl_usg == 3 ? "Reserved" : "Traffic")))));
-            ImGui::Text("UL:");ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "%7.3f", ((float)_this->osmotetradecoder.getUlFreq()/1000000.0f));ImGui::SameLine();
-            ImGui::Text(" MHz ");ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), (ul_usg == 0 ? "Unalloc" : "Traffic"));
-            ImGui::Text("Access1: ");ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "%c", _this->osmotetradecoder.getAccess1Code());ImGui::SameLine();
-            ImGui::Text("/");ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "%d", _this->osmotetradecoder.getAccess1());ImGui::SameLine();
-            ImGui::Text("| Access2: ");ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "%c", _this->osmotetradecoder.getAccess2Code());ImGui::SameLine();
-            ImGui::Text("/");ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "%d", _this->osmotetradecoder.getAccess2());
-            ImGui::Text("MCC: ");ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "%03d", _this->osmotetradecoder.getMcc());ImGui::SameLine();
-            ImGui::Text("| MNC: ");ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "%03d", _this->osmotetradecoder.getMnc());ImGui::SameLine();
-            ImGui::Text("| CC: ");ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.95, 0.95, 0.05, 1.0), "0x%02x", _this->osmotetradecoder.getCc());
-            ImVec4 on_color = ImVec4(0.05, 0.95, 0.05, 1.0);
-            ImVec4 off_color = ImVec4(0.95, 0.05, 0.05, 1.0);
-            ImGui::TextColored(_this->osmotetradecoder.getAdvancedLink() ? on_color : off_color, "Adv. link  ");ImGui::SameLine();
-            ImGui::TextColored(_this->osmotetradecoder.getAirEncryption() ? on_color : off_color, "Encryption  ");ImGui::SameLine();
-            ImGui::TextColored(_this->osmotetradecoder.getSndcpData() ? on_color : off_color, "SNDCP");
-            ImGui::TextColored(_this->osmotetradecoder.getCircuitData() ? on_color : off_color, "Circuit data  ");ImGui::SameLine();
-            ImGui::TextColored(_this->osmotetradecoder.getVoiceService() ? on_color : off_color, "Voice  ");ImGui::SameLine();
-            ImGui::TextColored(_this->osmotetradecoder.getNormalMode() ? on_color : off_color, "Normal mode");
-            ImGui::TextColored(_this->osmotetradecoder.getMigrationSupported() ? on_color : off_color, "Migration  ");ImGui::SameLine();
-            ImGui::TextColored(_this->osmotetradecoder.getNeverMinimumMode() ? on_color : off_color, "Never min mode  ");ImGui::SameLine();
-            ImGui::TextColored(_this->osmotetradecoder.getPriorityCell() ? on_color : off_color, "Priority cell");
-            ImGui::TextColored(_this->osmotetradecoder.getDeregMandatory() ? on_color : off_color, "Dereg req.  ");ImGui::SameLine();
-            ImGui::TextColored(_this->osmotetradecoder.getRegMandatory() ? on_color : off_color, "Reg req.");
-            if(crc_failed) {
-                style::endDisabled();
-            }
-            if(dec_st != 2) {
-                style::endDisabled();
-            }
+            ImGui::EndTable();
+        }
+
+        if (!locked) { style::endDisabled(); }
     }
 
     static void _constDiagSinkHandler(dsp::complex_t* data, int count, void* ctx) {
@@ -549,8 +527,7 @@ private:
 
 
     int decoder_mode = 0;
-    bool showWindow = true;  // CR34L: info window
-    EventHandler<ImGui::WaterFall::FFTRedrawArgs> windowHandler;
+    bool showDetails = true;  // CR34L: details section in the menu open/closed
 
 
     //Sequences from osmo-tetra-sq5bpf source

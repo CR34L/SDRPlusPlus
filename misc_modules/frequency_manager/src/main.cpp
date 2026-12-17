@@ -282,8 +282,9 @@ private:
     }
 
     void addBookmark(const FreqManBookmark& b) {
-        if (!b.list || !b.name || !b.list[0] || !b.name[0]) { return; }
-        std::string list = b.list;
+        if (!b.name || !b.name[0]) { return; }
+        // no list given: use the selected one (or a default list if none is selected)
+        std::string list = (b.list && b.list[0]) ? std::string(b.list) : (selectedListName.empty() ? std::string("Bookmarks") : selectedListName);
         config.acquire();
         if (!config.conf["lists"].contains(list)) {
             config.conf["lists"][list]["showOnWaterfall"] = true;

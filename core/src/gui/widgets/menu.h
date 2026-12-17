@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <set>
 #include <module.h>
 
 #define MAX_MENU_COUNT 1024
@@ -29,6 +30,21 @@ public:
 
     bool locked = false;
 
+    // Sidebar tabs: every entry belongs to one tab, only the active tab's entries are drawn
+    enum Tab {
+        TAB_RECEIVE,
+        TAB_DECODE,
+        TAB_VIEW,
+        TAB_SYSTEM,
+        _TAB_COUNT
+    };
+    static const char* tabNames[_TAB_COUNT];
+    int activeTab = TAB_RECEIVE;
+    // User chosen tab per entry name (right click a header -> "Move to"), overrides the default
+    std::map<std::string, int> tabOverrides;
+
+    int tabOf(const std::string& name);
+
 private:
     bool isInOrderList(std::string name);
 
@@ -43,6 +59,7 @@ private:
     MenuOption_t draggedOpt;
 
     std::map<std::string, MenuItem_t> items;
+    std::set<std::string> initialized;
 
     float headerTops[MAX_MENU_COUNT];
     int optionIDs[MAX_MENU_COUNT];

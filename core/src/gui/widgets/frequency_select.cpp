@@ -4,6 +4,11 @@
 #include <gui/gui.h>
 #include <backend.h>
 #include <utils/hrfreq.h>
+#include <core.h>
+#include <module_com.h>
+// Plain-data module-com interfaces of the radio and the frequency manager (this fork)
+#include "../../../../decoder_modules/radio/src/radio_interface.h"
+#include "../../../../misc_modules/frequency_manager/src/frequency_manager_interface.h"
 
 #ifndef IMGUI_DEFINE_MATH_OPERATORS
 #define IMGUI_DEFINE_MATH_OPERATORS
@@ -156,7 +161,12 @@ void FrequencySelect::draw() {
             }
             if (onDigit) {
                 hovered = true;
-                if (rightClick || (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter))) {
+                if (rightClick) {
+                    // CR34L: context menu (save as bookmark / reset digits) instead of resetting right away
+                    ctxDigit = i;
+                    ImGui::OpenPopup("##sdrpp_freqsel_ctx");
+                }
+                else if (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)) {
                     for (int j = i; j < 12; j++) {
                         digits[j] = 0;
                     }
@@ -242,7 +252,72 @@ void FrequencySelect::draw() {
 
     ImGui::PopFont();
 
+    drawContextMenu();
+
     ImGui::SetCursorPosX(digitBottomMaxs[11].x + (17.0f * style::uiScale));
+}
+
+// Name of the loaded frequency manager instance, "" if there is none
+static std::string findFrequencyManager() {
+    for (auto& [name, inst] : core::moduleManager.instances) {
+        if (core::modComManager.interfaceExists(name) && core::modComManager.getModuleName(name) == "frequency_manager") { return name; }
+    }
+    return "";
+}
+
+bool FrequencySelect::canBookmark() {
+    return !findFrequencyManager().empty();
+}
+
+void FrequencySelect::drawContextMenu() {
+    if (!ImGui::BeginPopup("##sdrpp_freqsel_ctx")) { return; }
+    ImGui::TextDisabled("%s", hrfreq::toString(frequency).c_str());
+    ImGui::Separator();
+
+    bool haveFreqMan = !findFrequencyManager().empty();
+    if (ImGui::MenuItem("Save as bookmark", NULL, false, haveFreqMan)) {
+        addBookmark();
+    }
+    if (!haveFreqMan && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("Frequency Manager module is not loaded");
+    }
+    if (ImGui::MenuItem("Reset digits from here", NULL, false, ctxDigit >= 0)) {
+        for (int j = ctxDigit; j < 12; j++) { digits[j] = 0; }
+        uint64_t f = 0;
+        for (int j = 0; j < 12; j++) { f += digits[j] * pow(10, 11 - j); }
+        setFrequency(f);
+        frequencyChanged = true;
+    }
+    ImGui::EndPopup();
+}
+
+// Store the selected VFO's frequency in the frequency manager's selected list
+void FrequencySelect::addBookmark() {
+    std::string fm = findFrequencyManager();
+    if (fm.empty()) { return; }
+
+    std::string vfoName = gui::waterfall.selectedVFO;
+    double bandwidth = 12500.0;
+    int mode = RADIO_IFACE_MODE_NFM;
+    std::string name = hrfreq::toString(frequency);
+    if (!vfoName.empty()) {
+        auto it = gui::waterfall.vfos.find(vfoName);
+        if (it != gui::waterfall.vfos.end()) { bandwidth = it->second->bandwidth; }
+        if (core::modComManager.interfaceExists(vfoName) && core::modComManager.getModuleName(vfoName) == "radio") {
+            core::modComManager.callInterface(vfoName, RADIO_IFACE_CMD_GET_MODE, NULL, &mode);
+            float bw = 0;
+            core::modComManager.callInterface(vfoName, RADIO_IFACE_CMD_GET_BANDWIDTH, NULL, &bw);
+            if (bw > 0) { bandwidth = bw; }
+        }
+        else {
+            // e.g. "TETRA Demodulator 392.5125MHz", so it's clear what the bookmark is for
+            name = vfoName + " " + name;
+        }
+    }
+
+    // list = "" -> the frequency manager uses its currently selected list
+    FreqManBookmark bm{ "", name.c_str(), (double)frequency, bandwidth, mode };
+    core::modComManager.callInterface(fm, FREQMAN_IFACE_CMD_ADD_BOOKMARK, &bm, NULL);
 }
 
 void FrequencySelect::setFrequency(int64_t freq) {
