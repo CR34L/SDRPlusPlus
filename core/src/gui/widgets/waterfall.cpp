@@ -242,7 +242,7 @@ namespace ImGui {
             if (vfo->rectMax.x - vfo->rectMin.x < 1.0f) { continue; } // VFO outside the visible span
             // auto-lock state badge after the name
             autolock::State al = autolock::getState(name);
-            const char* badge = (al == autolock::STATE_LOCKED) ? " LOCK" : (al == autolock::STATE_SEARCHING ? " AUTO" : "");
+            const char* badge = (al == autolock::STATE_LOCKED) ? " TUNED" : (al == autolock::STATE_SEARCHING ? " AUTO" : "");
             ImVec2 ts = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, name.c_str());
             ImVec2 bs = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, badge);
             ts.x += bs.x;

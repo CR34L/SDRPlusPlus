@@ -356,12 +356,26 @@ void SinkManager::showVolumeSlider(std::string name, std::string prefix, float w
 
     ImGui::SetNextItemWidth(width - height - sliderOffset);
     ImGui::SetCursorPosY(ypos + ((height - sliderHeight) / 2.0f) + btnBorder);
-    if (ImGui::SliderFloat((prefix + name).c_str(), &stream->guiVolume, 0.0f, 1.0f, "")) {
+    // CR34L: volume stands out: filled up to the value, with the percentage
+    const bool muted = stream->volumeAjust.getMuted();
+    ImGui::PushStyleColor(ImGuiCol_SliderGrab, muted ? ImVec4(0.5f, 0.5f, 0.5f, 1.0f) : ImVec4(0.30f, 0.80f, 1.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(0.55f, 0.90f, 1.0f, 1.0f));
+    char vtxt[16];
+    snprintf(vtxt, sizeof(vtxt), muted ? "muted" : "%.0f %%%%", stream->guiVolume * 100.0f);
+    if (ImGui::SliderFloat((prefix + name).c_str(), &stream->guiVolume, 0.0f, 1.0f, vtxt)) {
         stream->setVolume(stream->guiVolume);
         core::configManager.acquire();
         saveStreamConfig(name);
         core::configManager.release(true);
     }
+    ImGui::PopStyleColor(2);
+    {
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const float fx = a.x + (b.x - a.x) * std::clamp(stream->guiVolume, 0.0f, 1.0f);
+        ImGui::GetWindowDrawList()->AddRectFilled(a, ImVec2(fx, b.y), muted ? IM_COL32(120, 120, 120, 50) : IM_COL32(77, 204, 255, 60), ImGui::GetStyle().FrameRounding);
+        ImGui::GetWindowDrawList()->AddRect(a, b, muted ? IM_COL32(120, 120, 120, 150) : IM_COL32(77, 204, 255, 170), ImGui::GetStyle().FrameRounding, 0, 1.5f);
+    }
+    if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Volume / Lautstärke"); }
     if (sameLine) { ImGui::SetCursorPosY(ypos); }
     //ImGui::SetCursorPosY(ypos);
 }

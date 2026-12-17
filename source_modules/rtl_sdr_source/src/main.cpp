@@ -93,10 +93,12 @@ public:
         selectByName(selectedDevName);
 
         sigpath::sourceManager.registerSource("RTL-SDR", &handler);
+        sigpath::sourceManager.registerGainControls("RTL-SDR", gainHandler, this);
     }
 
     ~RTLSDRSourceModule() {
         stop(this);
+        sigpath::sourceManager.unregisterGainControls("RTL-SDR");
         sigpath::sourceManager.unregisterSource("RTL-SDR");
     }
 
@@ -536,6 +538,50 @@ private:
             }
         }
         SmGui::Hint("Automatic gain. Off: the gain starts at full; lower it if strong stations cause interference.\nAutomatische Verstärkung. Aus: der Gain startet auf voll; bei Störungen durch starke Sender herunterregeln.");
+    }
+
+    // CR34L: the gain block alone (tuner AGC, gain, RTL AGC) for the radio panel;
+    // same settings and same saving as in the source menu
+    void applyTunerAgc() {
+        if (running) {
+            if (tunerAgc) { rtlsdr_set_tuner_gain_mode(openDev, 0); }
+            else {
+                rtlsdr_set_tuner_gain_mode(openDev, 1);
+                rtlsdr_set_tuner_gain(openDev, gainList[gainId]);
+            }
+        }
+        saveDev("tunerAgc", tunerAgc);
+    }
+    void saveDev(const char* key, json v) {
+        if (selectedDevName == "") { return; }
+        config.acquire();
+        config.conf["devices"][selectedDevName][key] = v;
+        config.release(true);
+    }
+    static void gainHandler(void* ctx) {
+        RTLSDRSourceModule* _this = (RTLSDRSourceModule*)ctx;
+        if (_this->selectedDevName == "") {
+            ImGui::TextDisabled("No RTL-SDR selected");
+            return;
+        }
+        if (ImGui::Checkbox(CONCAT("Tuner AGC##_rtlsdr_q_tagc_", _this->name), &_this->tunerAgc)) { _this->applyTunerAgc(); }
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Automatic gain in the tuner. Off: set the gain below; lower it if strong stations cause interference.\nAutomatische Verstärkung im Tuner. Aus: Gain unten einstellen; bei Störungen durch starke Sender herunterregeln."); }
+        ImGui::SameLine();
+        if (ImGui::Checkbox(CONCAT("RTL AGC##_rtlsdr_q_ragc_", _this->name), &_this->rtlAgc)) {
+            if (_this->running) { rtlsdr_set_agc_mode(_this->openDev, _this->rtlAgc); }
+            _this->saveDev("rtlAgc", _this->rtlAgc);
+        }
+        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Digital gain in the chip. Raises signal and noise alike and overloads with strong stations.\nDigitale Verstärkung im Chip. Hebt Signal und Rauschen gleichermaßen an und übersteuert bei starken Sendern."); }
+        const bool dis = _this->tunerAgc || _this->gainList.empty();
+        if (dis) { style::beginDisabled(); }
+        ImGui::LeftLabel("Gain");
+        ImGui::FillWidth();
+        if (ImGui::SliderInt(CONCAT("##_rtlsdr_q_gain_", _this->name), &_this->gainId, 0, std::max(0, (int)_this->gainList.size() - 1), _this->tunerAgc ? "AGC" : _this->dbTxt)) {
+            _this->updateGainTxt();
+            if (_this->running) { rtlsdr_set_tuner_gain(_this->openDev, _this->gainList[_this->gainId]); }
+            _this->saveDev("gain", _this->gainId);
+        }
+        if (dis) { style::endDisabled(); }
     }
 
     void worker() {

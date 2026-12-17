@@ -119,7 +119,7 @@ static HeaderLook headerLookFor(const std::string& name) {
     if (name == "Display") { return { SLATE, menuicons::EYE }; }
     if (name == "Theme" || name == "VFO Color") { return { SLATE, menuicons::PALETTE }; }
     if (name == "Module Manager") { return { PURPLE, menuicons::GEAR }; }
-    if (name == "Auto Lock") { return { ImVec4(0.30f, 0.85f, 0.75f, 1.0f), menuicons::LOCK }; }
+    if (name == "Auto Tune") { return { ImVec4(0.30f, 0.85f, 0.75f, 1.0f), menuicons::SCANNER }; }
 
     // module instances, by module type
     std::string t = moduleTypeOf(name);
@@ -142,6 +142,32 @@ static HeaderLook headerLookFor(const std::string& name) {
 }
 
 // c = centre, s = edge length of the icon box
+void menuicons::drawRadar(ImDrawList* dl, ImVec2 c, float s, ImU32 col, bool searching, bool onSignal) {
+    const float PI = 3.14159265f;
+    const float th = std::max<float>(1.4f, s * 0.09f);
+    const float h = s * 0.5f;
+    if (!searching && !onSignal) {
+        draw(SCANNER, dl, c, s, col);
+        return;
+    }
+    const ImVec4 cv = ImGui::ColorConvertU32ToFloat4(col);
+    auto alpha = [&](float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(cv.x, cv.y, cv.z, cv.w * a)); };
+    const double t = ImGui::GetTime();
+    dl->AddCircle(c, h * 0.95f, col, 20, th);
+    dl->AddCircle(c, h * 0.5f, alpha(0.6f), 14, th);
+    // sweep with a fading trail; slower while on a signal
+    const float a = (float)fmod(t * (onSignal ? 1.5 : 4.0), 2.0 * PI);
+    for (int i = 0; i < 10; i++) {
+        const float aa = a - i * 0.1f;
+        dl->AddLine(c, ImVec2(c.x + cosf(aa) * h * 0.95f, c.y + sinf(aa) * h * 0.95f), alpha((1.0f - i / 10.0f) * 0.85f), th);
+    }
+    if (onSignal) {
+        const float ph = (float)fmod(t, 1.0);
+        dl->AddCircle(c, h * (0.95f + ph * 0.45f), alpha(1.0f - ph), 20, th);
+        dl->AddCircleFilled(c, h * 0.22f, col, 12);
+    }
+}
+
 void menuicons::draw(int icon, ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
     const float PI = 3.14159265f;
     float th = std::max<float>(1.4f, s * 0.09f);
@@ -379,7 +405,7 @@ int Menu::tabOf(const std::string& name) {
         { "Theme", TAB_VIEW },
         { "VFO Color", TAB_VIEW },
         { "Module Manager", TAB_SYSTEM },
-        { "Auto Lock", TAB_RECEIVE },
+        { "Auto Tune", TAB_RECEIVE },
     };
     auto b = builtin.find(name);
     if (b != builtin.end()) { return b->second; }

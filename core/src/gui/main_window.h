@@ -16,6 +16,7 @@ class MainWindow {
 public:
     void init();
     void draw();
+    void drawStatusBar(float h);
     void setViewBandwidthSlider(float bandwidth);
     bool sdrIsRunning();
     void setFirstMenuRender();

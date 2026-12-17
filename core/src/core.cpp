@@ -167,6 +167,9 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["menuWidth"] = 300;
     defConfig["menuTab"] = 0;
     defConfig["menuTabOverrides"] = json::object();
+    defConfig["autoLock"] = json::object();          // CR34L: auto tune settings per VFO
+    defConfig["sidePanelWidth"] = 0.0;               // CR34L: 0 = default width
+    defConfig["controlBarIntroduced"] = true;        // CR34L: one-time menu migration done
     defConfig["min"] = -120.0;
 
     // Module instances

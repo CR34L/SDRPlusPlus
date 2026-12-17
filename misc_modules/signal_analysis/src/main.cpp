@@ -1301,18 +1301,14 @@ private:
                 auto ir = idRes.find(c.id);
                 const bool decoded = !c.decoded.empty() || (ir != idRes.end() && ir->second.second);
                 const bool known = !c.dig.systems.empty() || (c.dig.digital && c.dig.confidence >= 0.5f);
-                const ImU32 line = decoded ? IM_COL32(80, 225, 100, 230) : known ? IM_COL32(90, 170, 255, 230) : IM_COL32(175, 175, 175, 200);
-                const ImU32 fill = decoded ? IM_COL32(80, 225, 100, 40) : known ? IM_COL32(90, 170, 255, 40) : IM_COL32(175, 175, 175, 30);
+                const ImU32 line = decoded ? IM_COL32(80, 225, 100, 230) : known ? IM_COL32(90, 170, 255, 230) : IM_COL32(220, 220, 220, 220);
+                const ImU32 fill = decoded ? IM_COL32(80, 225, 100, 45) : known ? IM_COL32(90, 170, 255, 45) : IM_COL32(220, 220, 220, 35);
                 dl->AddRectFilled(ImVec2(x0, yTop), ImVec2(x1, yBot), fill);
                 const bool isSel = c.id == selCapture;
                 dl->AddRect(ImVec2(x0, yTop), ImVec2(x1, yBot), isSel ? IM_COL32(255, 255, 255, 255) : line, 0, 0, isSel ? 2.0f : 1.0f);
-                std::string lbl;
-                if (ir != idRes.end() && ir->second.second) { lbl = ir->second.first; }
-                else if (!c.decoded.empty()) { lbl = c.decoded.substr(0, c.decoded.find('\n')); }
-                else if (!c.dig.systems.empty()) { lbl = c.dig.systems.substr(0, c.dig.systems.find(", ")); }
-                else if (!c.dig.modulation.empty()) { lbl = c.dig.modulation; }
-                if (lbl.size() > 28) { lbl = lbl.substr(0, 27) + "~"; }
-                if (!lbl.empty()) {
+                std::string lbl = labelOf(c, ir != idRes.end() && ir->second.second ? ir->second.first : "");
+                lastLabel[(long long)llround(c.freq / 2500.0)] = { lbl, c.tEnd };
+                {
                     const float ly = yTop - fsz - 1 >= a.min.y ? yTop - fsz - 1 : yTop + 1;
                     place(x0, ly, lbl, line);
                 }
@@ -1337,9 +1333,50 @@ private:
             }
         });
 
-        // on air now: a pulsing bracket on the top row
+        // on air now: a pulsing box from when it started up to the top row, labelled
+        // with what this frequency was last time (or "on air" when it is new)
         if (burst.settings.on) {
             const float pulse = 0.5f + 0.5f * sinf((float)ImGui::GetTime() * 6.0f);
+            const double tn = ImGui::WaterFall::nowSec();
+            std::vector<AirTrack> seen;
+            for (auto& o : burst.onAir()) {
+                double since = tn;
+                for (auto& tr : airTracks) {
+                    if (fabs(tr.freq - o.freq) < std::max(2000.0, std::max(o.width, tr.width) * 0.5)) { since = std::min(since, tr.since); }
+                }
+                seen.push_back({ o.freq, o.width, since, tn });
+                const double lo = o.freq - o.width / 2, hi = o.freq + o.width / 2;
+                if (hi < a.lowFreq || lo > a.highFreq) { continue; }
+                float bx0 = fx(lo), bx1 = fx(hi);
+                if (bx1 - bx0 < 6) {
+                    const float m = (bx0 + bx1) / 2;
+                    bx0 = m - 3;
+                    bx1 = m + 3;
+                }
+                float yb;
+                if (!gui::waterfall.waterfallTimeToY(since, yb)) { yb = a.max.y; }
+                yb = std::max(yb, a.min.y + 8);
+                const ImU32 ac = IM_COL32(255, 220, 80, (int)(110 + 145 * pulse));
+                dl->AddRectFilled(ImVec2(bx0, a.min.y), ImVec2(bx1, yb), IM_COL32(255, 220, 80, 30));
+                dl->AddRect(ImVec2(bx0, a.min.y), ImVec2(bx1, yb), ac, 0, 0, 1.5f);
+                std::string what = "on air";
+                auto ll = lastLabel.find((long long)llround(o.freq / 2500.0));
+                if (ll != lastLabel.end() && !ll->second.first.empty()) { what = ll->second.first + " (on air)"; }
+                char lt[96];
+                snprintf(lt, sizeof(lt), "%s  %.0fs", what.c_str(), tn - since);
+                place(bx1 + 3, a.min.y + 1, lt, IM_COL32(255, 220, 80, 255));
+            }
+            // forget tracks not seen for a moment
+            for (auto& tr : airTracks) {
+                if (tn - tr.last < 1.5) {
+                    bool found = false;
+                    for (auto& s2 : seen) {
+                        if (fabs(s2.freq - tr.freq) < std::max(2000.0, std::max(s2.width, tr.width) * 0.5)) { found = true; }
+                    }
+                    if (!found) { seen.push_back(tr); }
+                }
+            }
+            airTracks.swap(seen);
             for (auto& o : burst.onAir()) {
                 const double lo = o.freq - o.width / 2, hi = o.freq + o.width / 2;
                 if (hi < a.lowFreq || lo > a.highFreq) { continue; }
@@ -1884,6 +1921,21 @@ private:
         double freq, width;
     };
     std::vector<WfBox> wfBoxes;
+    struct AirTrack {
+        double freq, width;
+        double since, last;  // waterfall clock
+    };
+    std::vector<AirTrack> airTracks;  // signals on air now, with their start
+    std::map<long long, std::pair<std::string, double>> lastLabel; // 2.5 kHz slot -> label of the last capture there
+
+    // the same words as the "What" column: identify verdict, else the summary line
+    static std::string labelOf(const burst_capture::Capture& c, const std::string& verdict) {
+        std::string l = !verdict.empty() ? verdict : !c.decoded.empty() ? c.decoded.substr(0, c.decoded.find('\n')) : c.summary;
+        if (l.empty()) { l = c.continuous ? "continuous signal" : "unknown"; }
+        l = l.substr(0, l.find('\n'));
+        if (l.size() > 32) { l = l.substr(0, 31) + "~"; }
+        return l;
+    }
     int wfBoxesFrame = -10;
     bool wfGrab = false;     // a press hit a box: the waterfall must not drag the VFO
     bool wfCtxOpen = false;  // open the context menu this frame

@@ -248,9 +248,7 @@ private:
                 // and weaker noise is muted)
                 float btnW = ImGui::CalcTextSize("Set").x + ImGui::GetStyle().FramePadding.x * 2.0f;
                 ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - btnW - ImGui::GetStyle().ItemSpacing.x);
-                if (ImGui::SliderFloat(("##_radio_sqelch_lvl_" + _this->name).c_str(), &_this->squelchLevel, _this->MIN_SQUELCH, _this->MAX_SQUELCH, "%.3fdB")) {
-                    _this->setSquelchLevel(_this->squelchLevel);
-                }
+                _this->squelchSlider(("##_radio_sqelch_lvl_" + _this->name).c_str(), "%.1f dB");
                 ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
                 if (ImGui::Button(("Set##_radio_sqelch_set_" + _this->name).c_str())) {
                     _this->setSquelchLevel(_this->powerSquelch.getLevel() - 2.0f);
@@ -312,6 +310,14 @@ private:
         }
 
         // Everything rarely touched lives in a collapsible "Advanced" section (state persisted)
+        // receiver gain (tuner AGC, gain, RTL AGC) of the selected source, so it is at
+        // hand where you listen; the source menu has the same settings
+        if (sigpath::sourceManager.hasSelectedGainControls()) {
+            ImGui::Spacing();
+            ImGui::TextDisabled("Receiver (%s)", sigpath::sourceManager.getSelectedName().c_str());
+            sigpath::sourceManager.showSelectedGainControls();
+        }
+
         ImGui::Spacing();
         ImGui::SetNextItemOpen(_this->advancedOpen, ImGuiCond_Always);
         bool advOpen = ImGui::TreeNodeEx(("Advanced##_radio_adv_" + _this->name).c_str(),
@@ -440,7 +446,9 @@ private:
         if (_this->squelchAllowed) {
             ImGui::SameLine(0, 14.0f * sc);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted("SQL");
+            const bool sqOpen = _this->squelchOpen();
+            ImGui::TextColored(_this->squelchModes[_this->squelchModeId] == SQUELCH_MODE_OFF ? ImGui::GetStyleColorVec4(ImGuiCol_Text)
+                               : sqOpen ? ImVec4(0.35f, 0.9f, 0.45f, 1.0f) : ImVec4(1.0f, 0.62f, 0.2f, 1.0f), "SQL");
             ImGui::SameLine();
             ImGui::SetNextItemWidth(95.0f * sc);
             if (ImGui::Combo(("##_radio_tb_sql_mode_" + _this->name).c_str(), &_this->squelchModeId, _this->squelchModes.txt)) {
@@ -449,10 +457,8 @@ private:
             int sqm = _this->squelchModes[_this->squelchModeId];
             if (sqm == SQUELCH_MODE_POWER) {
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(150.0f * sc);
-                if (ImGui::SliderFloat(("##_radio_tb_sql_lvl_" + _this->name).c_str(), &_this->squelchLevel, _this->MIN_SQUELCH, _this->MAX_SQUELCH, "%.1f dB")) {
-                    _this->setSquelchLevel(_this->squelchLevel);
-                }
+                ImGui::SetNextItemWidth(220.0f * sc);
+                _this->squelchSlider(("##_radio_tb_sql_lvl_" + _this->name).c_str(), "%.1f dB");
                 ImGui::SameLine();
                 if (ImGui::Button(("Set##_radio_tb_sql_set_" + _this->name).c_str())) {
                     _this->setSquelchLevel(_this->powerSquelch.getLevel() - 2.0f);
@@ -773,7 +779,9 @@ private:
         config.release(true);
     }
 
-    void setSquelchMode(SquelchMode mode) {
+    // save = false: set by another module (the scanner opens and shuts the squelch
+    // itself); that must not overwrite the level the user set and saved
+    void setSquelchMode(SquelchMode mode, bool save = true) {
         squelchModeId = squelchModes.valueId(mode);
         if (!selectedDemod) { return; }
 
@@ -817,20 +825,48 @@ private:
         }
 
         // Save config
+        if (!save) { return; }
         config.acquire();
         config.conf[name][selectedDemod->getName()]["squelchMode"] = squelchModes.key(squelchModeId);
         config.release(true);
     }
 
-    void setSquelchLevel(float level) {
+    void setSquelchLevel(float level, bool save = true) {
         squelchLevel = std::clamp<float>(level, MIN_SQUELCH, MAX_SQUELCH);
         powerSquelch.setLevel(squelchLevel);
-        if (!selectedDemod) { return; }
+        if (!selectedDemod || !save) { return; }
 
         // Save config
         config.acquire();
         config.conf[name][selectedDemod->getName()]["squelchLevel"] = squelchLevel;
         config.release(true);
+    }
+
+    // CR34L: squelch open right now (power mode: measured level at or above the setting)
+    bool squelchOpen() {
+        if (squelchModes[squelchModeId] != SQUELCH_MODE_POWER) { return true; }
+        return powerSquelch.getLevel() >= squelchLevel;
+    }
+
+    // CR34L: the squelch slider stands out: the live signal level fills it (green when
+    // the squelch is open, orange when shut), the grab is the threshold
+    void squelchSlider(const char* id, const char* fmt) {
+        const bool open = squelchOpen();
+        ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImVec4(1.0f, 0.75f, 0.2f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(1.0f, 0.85f, 0.45f, 1.0f));
+        if (ImGui::SliderFloat(id, &squelchLevel, MIN_SQUELCH, MAX_SQUELCH, fmt)) { setSquelchLevel(squelchLevel); }
+        ImGui::PopStyleColor(2);
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const float lvl = std::clamp<float>(powerSquelch.getLevel(), MIN_SQUELCH, MAX_SQUELCH);
+        const float fx = a.x + (b.x - a.x) * (lvl - MIN_SQUELCH) / (MAX_SQUELCH - MIN_SQUELCH);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImU32 c = open ? IM_COL32(90, 230, 115, 255) : IM_COL32(255, 160, 50, 255);
+        dl->AddRectFilled(a, ImVec2(fx, b.y), (c & 0x00FFFFFF) | (60u << 24), ImGui::GetStyle().FrameRounding);
+        dl->AddRect(a, b, (c & 0x00FFFFFF) | (190u << 24), ImGui::GetStyle().FrameRounding, 0, 1.5f);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Squelch: audio is muted below this level. Signal now %.1f dB (%s).\nRauschsperre: unter diesem Pegel ist der Ton stumm. Signal jetzt %.1f dB (%s).",
+                              powerSquelch.getLevel(), open ? "open" : "shut", powerSquelch.getLevel(), open ? "offen" : "zu");
+        }
     }
 
     void setCTCSSTone(dsp::noise_reduction::CTCSSTone tone) {
@@ -926,7 +962,7 @@ private:
         }
         else if (code == RADIO_IFACE_CMD_SET_SQUELCH_MODE && in && _this->enabled) {
             SquelchMode* _in = (SquelchMode*)in;
-            _this->setSquelchMode(*_in);
+            _this->setSquelchMode(*_in, false);
         }
         else if (code == RADIO_IFACE_CMD_GET_SQUELCH_LEVEL && out) {
             float* _out = (float*)out;
@@ -934,7 +970,7 @@ private:
         }
         else if (code == RADIO_IFACE_CMD_SET_SQUELCH_LEVEL && in && _this->enabled) {
             float* _in = (float*)in;
-            _this->setSquelchLevel(*_in);
+            _this->setSquelchLevel(*_in, false);
         }
         else if (code == RADIO_IFACE_CMD_GET_CTCSS_TONE && out) {
             dsp::noise_reduction::CTCSSTone* _out = (dsp::noise_reduction::CTCSSTone*)out;

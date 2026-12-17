@@ -1,6 +1,7 @@
 #include <gui/main_window.h>
 #include <gui/gui.h>
 #include "imgui.h"
+#include "imgui_internal.h"
 #include <stdio.h>
 #include <thread>
 #include <complex>
@@ -146,6 +147,7 @@ void MainWindow::init() {
         }
         Menu::MenuOption_t opt;
         opt.name = elem["name"];
+        if (opt.name == "Auto Lock") { opt.name = "Auto Tune"; } // CR34L: renamed, keep its place
         opt.open = elem["open"];
         gui::menu.order.push_back(opt);
     }
@@ -182,7 +184,8 @@ void MainWindow::init() {
     if (core::configManager.conf.contains("sidePanelWidth")) {
         gui::sidePanel.setWidth((float)core::configManager.conf["sidePanelWidth"] * style::uiScale);
     }
-    gui::menu.registerEntry("Auto Lock", autolock::drawMenu, NULL);
+    gui::menu.registerEntry("Auto Tune", autolock::drawMenu, NULL);
+    gui::menu.setEntryIcon("Auto Tune", autolock::drawHeaderIcon, NULL, ImVec4(0.30f, 0.85f, 0.75f, 1.0f));
 
     gui::freqSelect.init();
 
@@ -361,6 +364,60 @@ void MainWindow::vfoAddedHandler(VFOManager::VFO* vfo, void* ctx) {
     double newOffset = std::clamp<double>(offset, viewLower, viewUpper);
 
     sigpath::vfoManager.setCenterOffset(name, _this->initComplete ? newOffset : offset);
+}
+
+// CR34L: status bar at the bottom: source, sample rate, what tunes the VFO, CPU load
+void MainWindow::drawStatusBar(float h) {
+    ImGuiWindow* win = ImGui::GetCurrentWindow();
+    const ImVec2 wp = win->Pos, ws = win->Size;
+    const ImVec2 p0(wp.x, wp.y + ws.y - h), p1(wp.x + ws.x, wp.y + ws.y);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_MenuBarBg));
+    dl->AddLine(p0, ImVec2(p1.x, p0.y), ImGui::GetColorU32(ImGuiCol_Separator));
+    const float pad = ImGui::GetStyle().WindowPadding.x;
+    const float ty = p0.y + (h - ImGui::GetTextLineHeight()) * 0.5f;
+    const ImU32 dim = ImGui::GetColorU32(ImGuiCol_TextDisabled), txt = ImGui::GetColorU32(ImGuiCol_Text);
+
+    // left: source and sample rate, then auto tune
+    float x = p0.x + pad;
+    auto item = [&](const char* label, const std::string& value, ImU32 vcol) {
+        dl->AddText(ImVec2(x, ty), dim, label);
+        x += ImGui::CalcTextSize(label).x + 4.0f * style::uiScale;
+        dl->AddText(ImVec2(x, ty), vcol, value.c_str());
+        x += ImGui::CalcTextSize(value.c_str()).x + 18.0f * style::uiScale;
+    };
+    std::string src = sigpath::sourceManager.getSelectedName();
+    item("Source", src.empty() ? "none" : src, txt);
+    char sr[32];
+    const double rate = sigpath::iqFrontEnd.getEffectiveSamplerate();
+    if (rate >= 1e6) { snprintf(sr, sizeof(sr), "%.3f MS/s", rate / 1e6); }
+    else { snprintf(sr, sizeof(sr), "%.0f kS/s", rate / 1e3); }
+    item("Rate", sr, txt);
+    item("", playing ? "running" : "stopped", playing ? IM_COL32(90, 220, 120, 255) : dim);
+    if (!gui::waterfall.selectedVFO.empty()) {
+        const autolock::State st = autolock::getState(gui::waterfall.selectedVFO);
+        if (st != autolock::STATE_OFF) {
+            const char* t = st == autolock::STATE_LOCKED ? "on a signal" : st == autolock::STATE_PAUSED ? "paused (scanner)" : "searching";
+            item("Auto tune", t, IM_COL32(77, 217, 191, 255));
+        }
+    }
+
+    // right: CPU load as a meter
+    const float cpuAll = std::clamp(cpu_usage::percent() / cpu_usage::coreCount(), 0.0f, 100.0f);
+    const float meterW = 160.0f * style::uiScale;
+    char cl[32];
+    snprintf(cl, sizeof(cl), "CPU %3.0f%%", cpuAll);
+    const float labelW = ImGui::CalcTextSize("CPU 100%").x + 6.0f * style::uiScale;
+    const float mx = p1.x - pad - meterW;
+    dl->AddText(ImVec2(mx - labelW, ty), txt, cl);
+    const float my0 = p0.y + h * 0.3f, my1 = p1.y - h * 0.3f;
+    dl->AddRectFilled(ImVec2(mx, my0), ImVec2(mx + meterW, my1), ImGui::GetColorU32(ImGuiCol_FrameBg), 2.0f);
+    const ImU32 cc = cpuAll < 50 ? IM_COL32(90, 220, 120, 255) : cpuAll < 80 ? IM_COL32(240, 190, 60, 255) : IM_COL32(235, 80, 70, 255);
+    dl->AddRectFilled(ImVec2(mx, my0), ImVec2(mx + meterW * cpuAll / 100.0f, my1), cc, 2.0f);
+    if (ImGui::IsMouseHoveringRect(ImVec2(mx - labelW, p0.y), p1)) {
+        ImGui::SetTooltip("SDR++ CPU load (incl. child processes): %.0f %% of all %d cores\n= %.0f %% of one core",
+                          cpuAll, cpu_usage::coreCount(), cpu_usage::percent());
+    }
 }
 
 void MainWindow::draw() {
@@ -587,31 +644,9 @@ void MainWindow::draw() {
 
     ImGui::SameLine();
 
-    // CR34L: CPU load of SDR++ and its child processes as an S-meter style bar,
-    // 0..100 % of the whole machine (all cores), left of the SNR meter
-    float cpuAll = std::clamp(cpu_usage::percent() / cpu_usage::coreCount(), 0.0f, 100.0f);
-    float cpuLabelW = ImGui::CalcTextSize("CPU 100%").x + 6.0f * style::uiScale;
-    float cpuMeterW = 200.0f * style::uiScale;
-    float cpuW = cpuLabelW + cpuMeterW + 18.0f * style::uiScale;
-
     int snrOffset = 87.0f * style::uiScale;
-    int snrWidth = std::clamp<int>(ImGui::GetWindowSize().x - ImGui::GetCursorPosX() - snrOffset - cpuW, 100.0f * style::uiScale, 300.0f * style::uiScale);
-    int snrPos = std::max<int>(ImGui::GetWindowSize().x - (snrWidth + snrOffset), ImGui::GetCursorPosX() + cpuW);
-
-    ImGui::SetCursorPosX(snrPos - cpuW);
-    ImGui::SetCursorPosY(origY + (5.0f * style::uiScale) + (10.0f * style::uiScale - ImGui::GetTextLineHeight()) * 0.5f);
-    ImGui::Text("CPU %3.0f%%", cpuAll);
-    bool cpuHover = ImGui::IsItemHovered();
-    ImGui::SameLine();
-    ImGui::SetCursorPosX(snrPos - cpuW + cpuLabelW);
-    ImGui::SetCursorPosY(origY + (5.0f * style::uiScale));
-    ImGui::SetNextItemWidth(cpuMeterW);
-    ImGui::CPUMeter(cpuAll);
-    if (cpuHover || ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("SDR++ CPU load (incl. child processes): %.0f %% of all %d cores\n= %.0f %% of one core",
-                          cpuAll, cpu_usage::coreCount(), cpu_usage::percent());
-    }
-    ImGui::SameLine();
+    int snrWidth = std::clamp<int>(ImGui::GetWindowSize().x - ImGui::GetCursorPosX() - snrOffset, 100.0f * style::uiScale, 300.0f * style::uiScale);
+    int snrPos = std::max<int>(ImGui::GetWindowSize().x - (snrWidth + snrOffset), ImGui::GetCursorPosX());
 
     ImGui::SetCursorPosX(snrPos);
     ImGui::SetCursorPosY(origY + (5.0f * style::uiScale));
@@ -676,13 +711,16 @@ void MainWindow::draw() {
     // Process menu keybinds
     displaymenu::checkKeybinds();
 
+    // CR34L: room for the status bar at the bottom
+    const float statusH = ImGui::GetFrameHeight() + 4.0f * style::uiScale;
+
     // Left Column
     if (showMenu) {
         ImGui::Columns(3, "WindowColumns", false);
         ImGui::SetColumnWidth(0, menuWidth);
         ImGui::SetColumnWidth(1, std::max<int>(winSize.x - menuWidth - (60.0f * style::uiScale), 100.0f * style::uiScale));
         ImGui::SetColumnWidth(2, 60.0f * style::uiScale);
-        ImGui::BeginChild("Left Column");
+        ImGui::BeginChild("Left Column", ImVec2(0, -statusH));
 
         if (gui::menu.draw(firstMenuRender)) {
             core::configManager.acquire();
@@ -739,7 +777,7 @@ void MainWindow::draw() {
     ImGui::NextColumn();
     ImGui::PopStyleVar();
 
-    ImGui::BeginChild("Waterfall");
+    ImGui::BeginChild("Waterfall", ImVec2(0, -statusH));
 
     // CR34L: auto-lock VFOs onto transmissions (before drawing, so the VFOs are current)
     autolock::process();
@@ -842,7 +880,7 @@ void MainWindow::draw() {
     }
 
     ImGui::NextColumn();
-    ImGui::BeginChild("WaterfallControls");
+    ImGui::BeginChild("WaterfallControls", ImVec2(0, -statusH));
 
     ImGui::SetCursorPosX((ImGui::GetWindowSize().x / 2.0) - (ImGui::CalcTextSize("Zoom").x / 2.0));
     ImGui::TextUnformatted("Zoom");
@@ -893,6 +931,9 @@ void MainWindow::draw() {
     gui::waterfall.setFFTMax(fftMax);
     gui::waterfall.setWaterfallMin(fftMin);
     gui::waterfall.setWaterfallMax(fftMax);
+
+    ImGui::Columns(1);
+    drawStatusBar(statusH);
 
     ImGui::End();
 

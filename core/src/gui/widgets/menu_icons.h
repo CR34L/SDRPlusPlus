@@ -15,4 +15,7 @@ namespace menuicons {
     typedef void (*CustomDraw)(ImDrawList* dl, ImVec2 center, float size, ImU32 color, void* ctx);
 
     void draw(int icon, ImDrawList* dl, ImVec2 center, float size, ImU32 color);
+    // radar for scanner and auto tune: still when idle; a rotating sweep while
+    // searching; plus a pulse ring while on a signal
+    void drawRadar(ImDrawList* dl, ImVec2 center, float size, ImU32 color, bool searching, bool onSignal);
 }

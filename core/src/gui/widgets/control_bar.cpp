@@ -54,7 +54,7 @@ void ControlBar::draw(float width) {
 
     // right-hand block: auto-lock + volume; measure first so the module row can't overlap it
     float volW = 140.0f * style::uiScale;
-    float alW = ImGui::GetFrameHeight() + ImGui::CalcTextSize("Auto-lock").x + st.ItemInnerSpacing.x;
+    float alW = ImGui::GetFrameHeight() + ImGui::CalcTextSize("Auto tune").x + st.ItemInnerSpacing.x;
     float rightW = volW + ImGui::GetFrameHeight() + st.ItemSpacing.x * 3 + alW;
     float rightX = width - rightW - 8.0f * style::uiScale;
 
@@ -72,8 +72,8 @@ void ControlBar::draw(float width) {
     // auto-lock switch
     if (ImGui::GetCursorPosX() < rightX) { ImGui::SetCursorPosX(rightX); }
     bool al = autolock::isEnabled(vfo);
-    if (ImGui::Checkbox(("Auto-lock##sdrpp_cb_al_" + vfo).c_str(), &al)) { autolock::setEnabled(vfo, al); }
-    if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Catch transmissions in the spectrum and lock this VFO on them (settings: Auto Lock menu)"); }
+    if (ImGui::Checkbox(("Auto tune##sdrpp_cb_al_" + vfo).c_str(), &al)) { autolock::setEnabled(vfo, al); }
+    if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Tune this VFO to every new transmission, at least 5 s each; steady signals are ignored (settings: Auto Tune menu).\nStellt diesen VFO auf jede neue Sendung, je mindestens 5 s; Dauerträger werden ignoriert (Einstellungen: Menü Auto Tune)."); }
     ImGui::SameLine();
 
     // volume + mute of the VFO's audio stream (if it has one)
