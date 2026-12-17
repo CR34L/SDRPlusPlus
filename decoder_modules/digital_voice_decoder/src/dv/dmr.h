@@ -280,6 +280,79 @@ namespace dv {
             if (strcmp(source, "embedded LC") == 0 && c->note.empty()) { c->note = "late entry (IDs from embedded LC)"; }
         }
 
+        static const char* fidName(int fid) {
+            switch (fid) {
+            case 0x00: return "standard";
+            case 0x04: return "Flyde Micro";
+            case 0x06: return "Motorola Connect Plus";
+            case 0x08: case 0x68: return "Hytera";
+            case 0x10: return "Motorola";
+            default: return nullptr;
+            }
+        }
+
+        // control signalling block: opcode (6 bits), feature set ID (8 bits), 64 data bits
+        void csbk(const uint8_t* d96) {
+            const int op = (int)bitsToU(&d96[2], 6);
+            const int fid = (int)bitsToU(&d96[8], 8);
+            const uint64_t data = bitsToU(&d96[16], 64);
+            std::string kind, system;
+            char text[200];
+            if (fid == 0x10 && op == 0x3E) {
+                // Capacity Plus channel status (field layout as reverse engineered by DSD-FME)
+                system = "Motorola Capacity Plus";
+                kind = "Cap+ channel status";
+                const int rest = (int)((data >> 56) & 0x0F);
+                const int ts = (int)((data >> 61) & 1);
+                const uint64_t rest48 = data & 0x00FFFFFFFFFFFFFFull;
+                if (rest48) {
+                    snprintf(text, sizeof(text), "Cap+ channel status: rest channel %d (TS%d), activity %014llX", rest, ts + 1, (unsigned long long)rest48);
+                }
+                else {
+                    snprintf(text, sizeof(text), "Cap+ channel status: rest channel %d (TS%d), no calls", rest, ts + 1);
+                }
+            }
+            else if (fid == 0x10 && op == 0x3B) {
+                system = "Motorola Capacity Plus";
+                kind = "Cap+ neighbour/site list";
+                snprintf(text, sizeof(text), "Cap+ neighbour/site list: %016llX", (unsigned long long)data);
+            }
+            else if (fid == 0x00 && op == 0x3D) {
+                kind = "Preamble";
+                snprintf(text, sizeof(text), "Preamble CSBK: target %u, source %u", (unsigned)((data >> 24) & 0xFFFFFF), (unsigned)(data & 0xFFFFFF));
+            }
+            else if (fid == 0x00 && op == 0x38) {
+                kind = "BS outbound activation";
+                snprintf(text, sizeof(text), "BS outbound activation: source %u", (unsigned)(data & 0xFFFFFF));
+            }
+            else if (fid == 0x00 && op == 0x04) {
+                kind = "Unit-to-unit voice request";
+                snprintf(text, sizeof(text), "Unit-to-unit voice request: %u -> %u", (unsigned)(data & 0xFFFFFF), (unsigned)((data >> 24) & 0xFFFFFF));
+            }
+            else if (fid == 0x00 && op == 0x19) {
+                system = "DMR Tier III (trunked)";
+                kind = "Tier III Aloha";
+                snprintf(text, sizeof(text), "Tier III Aloha (control channel): %016llX", (unsigned long long)data);
+            }
+            else if (fid == 0x00 && op == 0x28) {
+                system = "DMR Tier III (trunked)";
+                kind = "Tier III broadcast";
+                snprintf(text, sizeof(text), "Tier III broadcast: %016llX", (unsigned long long)data);
+            }
+            else {
+                const char* fn = fidName(fid);
+                char k[64];
+                if (fn) { snprintf(k, sizeof(k), "opcode 0x%02X (%s)", op, fn); }
+                else { snprintf(k, sizeof(k), "opcode 0x%02X (FID 0x%02X)", op, fid); }
+                kind = k;
+                snprintf(text, sizeof(text), "CSBK %s: %016llX", k, (unsigned long long)data);
+            }
+            std::lock_guard<std::mutex> lck(ctx.mtx);
+            ctx.st.csbk = text;
+            if (!system.empty()) { ctx.st.dmrSystem = system; }
+            if (ctx.st.csbkTypes.size() < 32 || ctx.st.csbkTypes.count(kind)) { ctx.st.csbkTypes[kind]++; }
+        }
+
         bool dataBurst(int slot, const std::string& mode, const uint8_t* bits) {
             uint8_t st[20];
             memcpy(st, &bits[98], 10);
@@ -320,6 +393,13 @@ namespace dv {
                     std::lock_guard<std::mutex> lck(ctx.mtx);
                     ctx.endCall(slot);
                 }
+            }
+            else if (dt == 3) {
+                // CSBK: BPTC(196,96), CRC-CCITT masked with 0xA5A5
+                uint8_t d96[96];
+                if (!bptc196Decode(info, d96)) { return true; }
+                if (crcCcittBits(d96, 80) != ((uint16_t)bitsToU(&d96[80], 16) ^ 0xA5A5)) { return true; }
+                csbk(d96);
             }
             else if (dt == 0) {
                 // Privacy indicator header: always means the call is encrypted

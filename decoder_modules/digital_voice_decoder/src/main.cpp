@@ -189,6 +189,17 @@ private:
             if (st.ran >= 0) { ImGui::Text("RAN: %d", st.ran); }
             else { ImGui::TextDisabled("RAN: -"); }
         }
+        if (st.protocol == "DMR") {
+            if (!st.dmrSystem.empty()) { ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.45f, 1), "System: %s", st.dmrSystem.c_str()); }
+            if (!st.csbk.empty()) {
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextUnformatted(st.csbk.c_str());
+                ImGui::PopTextWrapPos();
+            }
+            if (!st.csbkTypes.empty() && ImGui::CollapsingHeader(CONCAT("Control blocks (CSBK)##dv_csbk_", _this->name))) {
+                for (const auto& [k, n] : st.csbkTypes) { ImGui::BulletText("%s: %d", k.c_str(), n); }
+            }
+        }
         if (!st.lastFrame.empty()) { ImGui::TextDisabled("Last frame: %s", st.lastFrame.c_str()); }
 
         // current calls (DMR: one row per timeslot)

@@ -11,6 +11,7 @@
 #include <ctime>
 #include <cmath>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
 #include <functional>
@@ -59,6 +60,10 @@ namespace dv {
         int dmrSlotActivity[2] = { 0, 0 };  // frames seen per slot (wraps)
         std::string slotFrame[2];           // last burst type per slot
         std::string lastFrame;
+        // DMR control signalling (CSBK)
+        std::string dmrSystem;                  // e.g. "Motorola Capacity Plus"
+        std::string csbk;                       // last CSBK in words
+        std::map<std::string, int> csbkTypes;   // CSBK kinds seen, with counts
         CallInfo slot[2];
         std::deque<CallRecord> calls;      // newest first
         uint64_t framesOk = 0, framesBad = 0, voiceFrames = 0, mutedFrames = 0;
@@ -87,6 +92,9 @@ namespace dv {
             if (st.protocol != proto) {
                 st.protocol = proto;
                 st.colorCode = st.nac = st.ran = -1;
+                st.dmrSystem.clear();
+                st.csbk.clear();
+                st.csbkTypes.clear();
                 st.tdma = false;
             }
             st.lastGoodT = now();
