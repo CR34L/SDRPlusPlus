@@ -18,6 +18,7 @@
 #include <json.hpp>
 #include "digital_analyzer.h"
 #include "proto_decoder.h"
+#include "sync_detect.h"
 
 // Records every burst that shows up anywhere in the received band, without tuning:
 // the wideband IQ runs through a ring buffer (a few seconds), a fast FFT of its own
@@ -948,6 +949,25 @@ namespace burst_capture {
                 else if (c.inbandSnr < 10) { c.kind = "Too weak to classify"; }
             }
 
+            // a frame sync word settles the system (DMR vs P25 vs NXDN, POCSAG vs noise)
+            // where modulation features can only guess
+            if (c.width < 40000) {
+                const auto sd = sync_detect::detect(x, c.fs);
+                if (sd.found) {
+                    c.dig.valid = true;
+                    c.dig.digital = true;
+                    c.dig.modulation = sd.modulation;
+                    c.dig.symbolRate = sd.symbolRate;
+                    c.dig.systems = sd.system;
+                    c.dig.verified = sd.summary;
+                    c.dig.whyEn = sd.whyEn;
+                    c.dig.whyDe = sd.whyDe;
+                    c.dig.confidence = 1;
+                    c.irregular = false;
+                    c.kind.clear();
+                }
+            }
+
             // file, named so that rtl_433 knows frequency, rate and format
             char fn[512];
             snprintf(fn, sizeof(fn), "%s/cap%05d_%.4fM_%.3fk.cf32", dir.c_str(), c.id, c.freq / 1e6, c.fs / 1000.0);
@@ -970,6 +990,7 @@ namespace burst_capture {
 
             // list text: a decoded device, else a known system, else rtl_433's guess,
             // else the modulation
+            if (c.summary.empty() && !c.dig.verified.empty()) { c.summary = c.dig.verified; }
             if (c.summary.empty()) {
                 if (c.dig.digital && (!c.dig.systems.empty() || c.guess.empty())) {
                     c.summary = c.dig.modulation;

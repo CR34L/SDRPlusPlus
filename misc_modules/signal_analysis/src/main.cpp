@@ -730,7 +730,12 @@ private:
                         ImGui::SameLine();
                         ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1), ", +-%.1f kHz", sel.dig.deviation / 1000.0);
                     }
-                    if (!sel.dig.systems.empty()) {
+                    if (!sel.dig.verified.empty()) {
+                        ImGui::PushTextWrapPos(0);
+                        ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.45f, 1), "Identified: %s", sel.dig.verified.c_str());
+                        ImGui::PopTextWrapPos();
+                    }
+                    else if (!sel.dig.systems.empty()) {
                         ImGui::PushTextWrapPos(0);
                         ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1), "Likely: %s", sel.dig.systems.c_str());
                         ImGui::PopTextWrapPos();

@@ -46,6 +46,7 @@ namespace digital_analyzer {
         double deviation = 0;     // FSK: outer deviation in Hz
         bool bursty = false;
         std::string systems;      // matching systems, best first, e.g. "DMR, P25 Phase 1 (C4FM)"
+        std::string verified;     // identified by its sync word, e.g. "DMR base station, Color Code 1, 6x CSBK"
         std::string details;      // feature values for the curious
         std::string whyEn, whyDe; // the evidence in words
 
