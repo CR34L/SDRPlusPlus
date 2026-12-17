@@ -444,12 +444,14 @@ namespace digital_analyzer {
     inline Result analyze(const std::vector<cf>& xin, double fs, double bw, double freq, Features* featOut = nullptr, bool gated = false) {
         Result r;
         Features F;
-        const int n = (int)xin.size();
+        // at most what the centring FFT below holds (2^19 with 1/8 zero padding): the
+        // filters copy n samples out of it, and a longer capture would read past its end
+        const int n = std::min((int)xin.size(), (1 << 19) / 9 * 8);
         if (n < 1024 || fs <= 0) { return r; }
         r.valid = true;
 
         // ---- 0. unit power
-        std::vector<cf> x(xin);
+        std::vector<cf> x(xin.begin(), xin.begin() + n);
         {
             double p = 0;
             for (auto& v : x) { p += std::norm(v); }
