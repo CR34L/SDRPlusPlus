@@ -207,6 +207,19 @@ private:
         // stereoPacker.out.clearWriteStop();
     }
 
+    // CoreAudio serves all IOProcs of one device from a single IO thread. A
+    // blocking read here stalls every other stream on the same device (their
+    // ring buffers fill up and back-pressure the whole DSP graph), which
+    // deadlocks as soon as two streams use this sink. Never block: take what is
+    // available and pad the rest with silence.
+    template <class T>
+    static void readNonBlocking(dsp::buffer::RingBuffer<T>& rb, T* out, unsigned long frameCount) {
+        int n = std::min<int>(rb.getReadable(), (int)frameCount);
+        if (n > 0) { rb.read(out, n); }
+        else { n = 0; }
+        if (n < (int)frameCount) { memset(&out[n], 0, (frameCount - n) * sizeof(T)); }
+    }
+
     static int _mono_cb(const void* input, void* output, unsigned long frameCount,
                         const PaStreamCallbackTimeInfo* timeInfo, PaStreamCallbackFlags statusFlags, void* userData) {
         AudioSink* _this = (AudioSink*)userData;
@@ -214,7 +227,7 @@ private:
             memset(output, 0, frameCount * sizeof(float));
             return 0;
         }
-        _this->monoRB.data.read((float*)output, frameCount);
+        readNonBlocking(_this->monoRB.data, (float*)output, frameCount);
         return 0;
     }
 
@@ -225,7 +238,7 @@ private:
             memset(output, 0, frameCount * sizeof(dsp::stereo_t));
             return 0;
         }
-        _this->stereoRB.data.read((dsp::stereo_t*)output, frameCount);
+        readNonBlocking(_this->stereoRB.data, (dsp::stereo_t*)output, frameCount);
         return 0;
     }
 
