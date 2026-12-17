@@ -62,7 +62,6 @@ namespace burst_capture {
     struct Settings {
         std::atomic<bool> on{ false };
         std::atomic<float> trigger{ 12.0f };   // dB above the noise of each bin
-        std::atomic<bool> useRtl433{ true };
         std::atomic<int> keep{ 300 };          // captures kept (list and files)
         std::atomic<float> mergeHz{ 25000.0f }; // parts closer than this are one signal
                                                // (FSK tones, keying splatter)
@@ -986,7 +985,7 @@ namespace burst_capture {
                 fclose(f);
             }
 
-            if (settings.useRtl433 && !rtl433.empty()) { runRtl433(c); }
+            if (!rtl433.empty()) { runRtl433(c); }  // always, on every band
 
             // list text: a decoded device, else a known system, else rtl_433's guess,
             // else the modulation

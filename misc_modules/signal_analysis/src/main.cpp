@@ -33,6 +33,124 @@
 #include "identify.h"
 extern char** environ;
 
+// capture view: coloured buttons with a small vector icon, laid out left to right and
+// wrapped onto the next line when the panel is too narrow (no horizontal scrolling)
+namespace capui {
+    enum Icon { TUNE, SEARCH, HIDE, FOLDER, WEB, PLAY, STOP, TRASH, PLUS, REFRESH, COPY, RECORD, PAUSE };
+
+    inline void drawIcon(ImDrawList* dl, int icon, ImVec2 c, float s, ImU32 col) {
+        const float t = std::max(1.0f, s * 0.11f), h = s * 0.5f;
+        auto P = [&](float x, float y) { return ImVec2(c.x + x * h, c.y + y * h); };
+        switch (icon) {
+        case TUNE:
+            dl->AddCircle(c, h * 0.62f, col, 20, t);
+            dl->AddLine(P(-1, 0), P(-0.3f, 0), col, t);
+            dl->AddLine(P(0.3f, 0), P(1, 0), col, t);
+            dl->AddLine(P(0, -1), P(0, -0.3f), col, t);
+            dl->AddLine(P(0, 0.3f), P(0, 1), col, t);
+            break;
+        case SEARCH:
+            dl->AddCircle(P(-0.2f, -0.2f), h * 0.55f, col, 20, t);
+            dl->AddLine(P(0.2f, 0.2f), P(0.9f, 0.9f), col, t * 1.4f);
+            break;
+        case HIDE:
+            dl->PathArcTo(P(0, 0.75f), h * 1.25f, -2.25f, -0.89f);
+            dl->PathStroke(col, 0, t);
+            dl->PathArcTo(P(0, -0.75f), h * 1.25f, 0.89f, 2.25f);
+            dl->PathStroke(col, 0, t);
+            dl->AddCircleFilled(c, h * 0.25f, col);
+            dl->AddLine(P(-0.85f, 0.85f), P(0.85f, -0.85f), col, t);
+            break;
+        case FOLDER: {
+            ImVec2 pts[] = { P(-0.9f, -0.6f), P(-0.3f, -0.6f), P(-0.1f, -0.35f), P(0.9f, -0.35f), P(0.9f, 0.7f), P(-0.9f, 0.7f) };
+            dl->AddPolyline(pts, 6, col, ImDrawFlags_Closed, t);
+            break;
+        }
+        case WEB:
+            dl->AddCircle(c, h * 0.85f, col, 20, t);
+            dl->AddLine(P(-0.85f, 0), P(0.85f, 0), col, t);
+            dl->AddBezierCubic(P(0, -0.85f), P(0.5f, -0.4f), P(0.5f, 0.4f), P(0, 0.85f), col, t);
+            dl->AddBezierCubic(P(0, -0.85f), P(-0.5f, -0.4f), P(-0.5f, 0.4f), P(0, 0.85f), col, t);
+            break;
+        case PLAY:
+            dl->AddTriangleFilled(P(-0.55f, -0.75f), P(0.75f, 0), P(-0.55f, 0.75f), col);
+            break;
+        case STOP:
+            dl->AddRectFilled(P(-0.6f, -0.6f), P(0.6f, 0.6f), col, h * 0.1f);
+            break;
+        case TRASH:
+            dl->AddLine(P(-0.85f, -0.55f), P(0.85f, -0.55f), col, t);
+            dl->AddLine(P(-0.25f, -0.8f), P(0.25f, -0.8f), col, t);
+            {
+                ImVec2 pts[] = { P(-0.6f, -0.55f), P(-0.45f, 0.85f), P(0.45f, 0.85f), P(0.6f, -0.55f) };
+                dl->AddPolyline(pts, 4, col, 0, t);
+            }
+            dl->AddLine(P(0, -0.3f), P(0, 0.6f), col, t);
+            break;
+        case PLUS:
+            dl->AddLine(P(-0.75f, 0), P(0.75f, 0), col, t * 1.3f);
+            dl->AddLine(P(0, -0.75f), P(0, 0.75f), col, t * 1.3f);
+            break;
+        case REFRESH:
+            dl->PathArcTo(c, h * 0.7f, -1.2f, 4.0f);
+            dl->PathStroke(col, 0, t);
+            dl->AddTriangleFilled(P(0.05f, -1.0f), P(0.6f, -0.65f), P(0.05f, -0.3f), col);
+            break;
+        case COPY:
+            dl->AddRect(P(-0.8f, -0.8f), P(0.3f, 0.4f), col, 0, 0, t);
+            dl->AddRect(P(-0.3f, -0.3f), P(0.8f, 0.9f), col, 0, 0, t);
+            break;
+        case RECORD:
+            dl->AddCircleFilled(c, h * 0.62f, col, 20);
+            break;
+        case PAUSE:
+            dl->AddRectFilled(P(-0.6f, -0.7f), P(-0.15f, 0.7f), col, h * 0.08f);
+            dl->AddRectFilled(P(0.15f, -0.7f), P(0.6f, 0.7f), col, h * 0.08f);
+            break;
+        }
+    }
+
+    // left-to-right placement that starts a new line instead of running past the edge
+    struct Flow {
+        float right;
+        bool first = true;
+        Flow() { right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x; }
+        void place(float w) {
+            if (!first) {
+                ImGui::SameLine();
+                if (ImGui::GetCursorScreenPos().x + w > right) { ImGui::NewLine(); }
+            }
+            first = false;
+        }
+    };
+
+    inline ImVec4 shade(ImVec4 c, float k) { return ImVec4(c.x * k, c.y * k, c.z * k, c.w); }
+
+    // id: ImGui id ("##..."), label: text after the icon (may be empty)
+    inline bool button(Flow& f, const char* id, const char* label, int icon, ImVec4 col) {
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float s = ImGui::GetTextLineHeight();
+        const float tw = (label && *label) ? ImGui::CalcTextSize(label).x : 0;
+        const float w = st.FramePadding.x * 2 + s + (tw > 0 ? st.ItemInnerSpacing.x + tw : 0);
+        const float hgt = ImGui::GetFrameHeight();
+        f.place(w);
+        ImGui::PushStyleColor(ImGuiCol_Button, shade(col, 0.75f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, col);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, shade(col, 1.2f));
+        const bool r = ImGui::Button(id, ImVec2(w, hgt));
+        ImGui::PopStyleColor(3);
+        const ImVec2 mn = ImGui::GetItemRectMin();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImU32 fg = ImGui::GetColorU32(ImGuiCol_Text);  // dimmed by BeginDisabled via the style alpha
+        drawIcon(dl, icon, ImVec2(mn.x + st.FramePadding.x + s * 0.5f, mn.y + hgt * 0.5f), s * 0.9f, fg);
+        if (tw > 0) { dl->AddText(ImVec2(mn.x + st.FramePadding.x + s + st.ItemInnerSpacing.x, mn.y + st.FramePadding.y), fg, label); }
+        return r;
+    }
+
+    const ImVec4 BLUE(0.22f, 0.45f, 0.78f, 1), PURPLE(0.50f, 0.36f, 0.80f, 1), GREY(0.38f, 0.40f, 0.44f, 1), TEAL(0.18f, 0.52f, 0.55f, 1),
+        GREEN(0.20f, 0.58f, 0.32f, 1), ORANGE(0.82f, 0.48f, 0.16f, 1), RED(0.72f, 0.22f, 0.22f, 1);
+}
+
 SDRPP_MOD_INFO{
     /* Name:            */ "signal_analysis",
     /* Description:     */ "Guesses the modulation of a signal and switches the demodulator",
@@ -430,62 +548,87 @@ private:
 
     // body of the docked "Captures" panel (the side panel owns the window)
     void drawCaptureWindow() {
-        // controls
-        bool on = burst.settings.on;
-        if (ImGui::Checkbox("Record##sigana_cap_rec", &on)) {
-            burst.settings.on = on;
-            saveConfig();
-        }
-        ImGui::SameLine();
-        ImGui::TextDisabled("%d | on air %d | in work %d", burst.count(), burst.active(), burst.pending());
-        float trig = burst.settings.trigger;
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f - 50);
-        if (ImGui::SliderFloat("Trigger##sigana_cap_trig", &trig, 6.0f, 40.0f, "%.0f dB")) {
-            burst.settings.trigger = trig;
-            saveConfig();
-        }
-        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("How far above the noise of its frequency a signal must rise to be recorded.\nWie weit ein Signal über das Rauschen seiner Frequenz steigen muss, um aufgenommen zu werden."); }
-        ImGui::SameLine();
-        float merge = burst.settings.mergeHz / 1000.0f;
-        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 50);
-        if (ImGui::SliderFloat("Merge##sigana_cap_merge", &merge, 0.0f, 100.0f, "%.0f kHz")) {
-            burst.settings.mergeHz = merge * 1000.0f;
-            saveConfig();
-        }
-        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Parts closer than this are one signal (FSK tones, keying splatter). Lower it for narrow channels side by side.\nTeile, die näher beieinander liegen, gelten als ein Signal (FSK-Töne, Tastspritzer). Für enge Nachbarkanäle verkleinern."); }
-        if (ImGui::Button("Clear##sigana_cap_clear")) {
-            burst.clear();
-            selCapture = 0;
-            shownIds.clear();
-        }
-        ImGui::SameLine();
-        ImGui::Checkbox("Pause list##sigana_cap_pause", &pauseList);
-        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Keeps the list as it is; new captures wait above it.\nHält die Liste an; neue Aufnahmen warten darüber."); }
-        if (burst.rtl433.empty()) {
-            ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "rtl_433 not found - install it for device decoding: brew install rtl_433");
-        }
-        else {
-            bool use = burst.settings.useRtl433;
-            if (ImGui::Checkbox("Decode with rtl_433##sigana_cap_rtl", &use)) {
-                burst.settings.useRtl433 = use;
-                saveConfig();
-            }
-        }
-        if (!ignoreList.empty()) {
+        // status line: state dot, what it is doing, counters (wraps when narrow)
+        {
+            const bool rec = burst.settings.on && gui::mainWindow.isPlaying();
+            const float r = ImGui::GetTextLineHeight() * 0.3f;
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + r, p.y + ImGui::GetTextLineHeight() * 0.5f), r,
+                rec ? IM_COL32(230, 60, 60, 255) : IM_COL32(120, 120, 120, 255), 16);
+            ImGui::Dummy(ImVec2(r * 2, ImGui::GetTextLineHeight()));
             ImGui::SameLine();
-            if (ImGui::SmallButton(("Ignored: " + std::to_string(ignoreList.size()) + " (reset)##sigana_cap_ign").c_str())) {
-                ignoreList.clear();
-                burst.setIgnore(ignoreList);
+            ImGui::TextUnformatted(!burst.settings.on ? "Stopped" : (gui::mainWindow.isPlaying() ? "Recording" : "Waiting for the source"));
+            ImGui::SameLine();
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextDisabled("%d captures, %d on air, %d in work%s", burst.count(), burst.active(), burst.pending(), pauseList ? ", list held" : "");
+            ImGui::PopTextWrapPos();
+        }
+
+        // toolbar: one row of coloured icon buttons, wrapping when narrow
+        {
+            capui::Flow fl;
+            const bool on = burst.settings.on;
+            if (capui::button(fl, "##sigana_cap_rec", on ? "Stop" : "Record", on ? capui::STOP : capui::RECORD, on ? capui::GREY : capui::RED)) {
+                burst.settings.on = !on;
                 saveConfig();
             }
+            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Records every signal in the band.\nNimmt jedes Signal im Band auf."); }
+            if (capui::button(fl, "##sigana_cap_pause", pauseList ? "Resume list" : "Hold list", pauseList ? capui::PLAY : capui::PAUSE, pauseList ? capui::ORANGE : capui::BLUE)) { pauseList = !pauseList; }
+            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Keeps the list as it is; new captures wait above it. Recording goes on.\nHält die Liste an; neue Aufnahmen warten darüber. Aufgenommen wird weiter."); }
+            if (capui::button(fl, "##sigana_cap_clear", "Clear", capui::TRASH, capui::RED)) {
+                burst.clear();
+                selCapture = 0;
+                shownIds.clear();
+            }
+            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Deletes all captures and their files.\nLöscht alle Aufnahmen und ihre Dateien."); }
+            if (!ignoreList.empty()) {
+                const std::string lbl = std::to_string(ignoreList.size()) + " ignored";
+                if (capui::button(fl, "##sigana_cap_ign", lbl.c_str(), capui::HIDE, capui::GREY)) {
+                    ignoreList.clear();
+                    burst.setIgnore(ignoreList);
+                    saveConfig();
+                }
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Frequencies you chose to ignore. Click to record them again.\nFrequenzen, die du ignorierst. Klick nimmt sie wieder auf."); }
+            }
         }
-        if (!gui::mainWindow.isPlaying()) { ImGui::TextDisabled("Start the source to record."); }
+        if (burst.rtl433.empty()) {
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "rtl_433 not found, so no device decoding. Install it: brew install rtl_433");
+            ImGui::PopTextWrapPos();
+        }
+
+        // settings, folded away: full-width sliders with the name inside
+        if (ImGui::CollapsingHeader("Settings##sigana_cap_settings")) {
+            float trig = burst.settings.trigger;
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::SliderFloat("##sigana_cap_trig", &trig, 6.0f, 40.0f, "Trigger %.0f dB")) {
+                burst.settings.trigger = trig;
+                saveConfig();
+            }
+            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("How far above the noise of its frequency a signal must rise to be recorded.\nWie weit ein Signal über das Rauschen seiner Frequenz steigen muss, um aufgenommen zu werden."); }
+            float merge = burst.settings.mergeHz / 1000.0f;
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::SliderFloat("##sigana_cap_merge", &merge, 0.0f, 100.0f, "Merge %.0f kHz")) {
+                burst.settings.mergeHz = merge * 1000.0f;
+                saveConfig();
+            }
+            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Parts closer than this are one signal (FSK tones, keying splatter). Lower it for narrow channels side by side.\nTeile, die näher beieinander liegen, gelten als ein Signal (FSK-Töne, Tastspritzer). Für enge Nachbarkanäle verkleinern."); }
+            if (!burst.rtl433.empty()) {
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextDisabled("Every capture, on every band, is decoded with rtl_433 (250+ devices, your own decoders, pulse analysis of unknown signals).");
+                ImGui::PopTextWrapPos();
+            }
+        }
         {
             auto decs = burst.decoders();
             if (!decs.empty() && ImGui::CollapsingHeader(("Own decoders (" + std::to_string(decs.size()) + ")###sigana_cap_decs").c_str())) {
                 std::string del;
                 for (auto& [k, v] : decs) {
-                    if (ImGui::SmallButton(("x##sigana_dec_del_" + k).c_str())) { del = k; }
+                    {
+                        capui::Flow dfl;
+                        if (capui::button(dfl, ("##sigana_dec_del_" + k).c_str(), "", capui::TRASH, capui::RED)) { del = k; }
+                        if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Deletes this decoder.\nLöscht diesen Decoder."); }
+                    }
                     ImGui::SameLine();
                     ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.45f, 1), "%s", k.c_str());
                     ImGui::SameLine();
@@ -664,55 +807,63 @@ private:
         // details of the selected capture
         if (haveSel) {
             ImGui::Separator();
+            ImGui::PushTextWrapPos(0);
             ImGui::Text("#%d  %s  %.4f MHz  %.0f ms  %.1f kHz  %.0f dB%s", sel.id, sel.time.c_str(), sel.freq / 1e6, sel.duration * 1000, sel.width / 1000, sel.snr, sel.continuous ? "  (continuous, first seconds)" : "");
-            if (ImGui::Button("Tune here##sigana_cap_tune") && !gui::waterfall.selectedVFO.empty()) { tuner::normalTuning(gui::waterfall.selectedVFO, sel.freq); }
-            ImGui::SameLine();
-            if (ImGui::Button("Identify##sigana_cap_ident")) { startIdentify("capture #" + std::to_string(sel.id), sel.freq, sel.width, sel.id, sel.dig.valid ? &sel.dig : nullptr); }
-            ImGui::SameLine();
-            if (ImGui::Button("Ignore this frequency##sigana_cap_ignore")) {
-                ignoreList.push_back(sel.freq);
-                burst.setIgnore(ignoreList);
-                saveConfig();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Show file##sigana_cap_file")) {
+            ImGui::PopTextWrapPos();
+            {
+                capui::Flow fl;
+                const bool noVfo = gui::waterfall.selectedVFO.empty();
+                if (noVfo) { ImGui::BeginDisabled(); }
+                if (capui::button(fl, "##sigana_cap_tune", "Tune here", capui::TUNE, capui::BLUE)) { tuner::normalTuning(gui::waterfall.selectedVFO, sel.freq); }
+                if (noVfo) { ImGui::EndDisabled(); }
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) { ImGui::SetTooltip("Tunes the selected receiver to this signal.\nStellt den gewählten Empfänger auf dieses Signal."); }
+                if (capui::button(fl, "##sigana_cap_ident", "Identify", capui::SEARCH, capui::PURPLE)) { startIdentify("capture #" + std::to_string(sel.id), sel.freq, sel.width, sel.id, sel.dig.valid ? &sel.dig : nullptr); }
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Tries every loaded decoder on this signal.\nProbiert jeden geladenen Decoder an diesem Signal."); }
+                if (capui::button(fl, "##sigana_cap_ignore", "Ignore", capui::HIDE, capui::GREY)) {
+                    ignoreList.push_back(sel.freq);
+                    burst.setIgnore(ignoreList);
+                    saveConfig();
+                }
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("No more captures on this frequency.\nAuf dieser Frequenz nichts mehr aufnehmen."); }
+                if (capui::button(fl, "##sigana_cap_file", "File", capui::FOLDER, capui::TEAL)) {
 #ifdef __APPLE__
-                std::string cmd = "open -R \"" + sel.file + "\"";
+                    std::string cmd = "open -R \"" + sel.file + "\"";
 #else
-                std::string cmd = "xdg-open \"" + burst.dir + "\"";
-#endif
-                system(cmd.c_str());
-            }
-            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("cf32 IQ, signal at 0 Hz, rate in the file name. Opens in Universal Radio Hacker, inspectrum, rtl_433 -r.\ncf32-IQ, Signal bei 0 Hz, Rate im Dateinamen. Lässt sich in Universal Radio Hacker, inspectrum, rtl_433 -r öffnen."); }
-            if (!sel.pdv.empty()) {
-                ImGui::SameLine();
-                if (ImGui::Button("Pulse viewer (web)##sigana_cap_pdv")) {
-#ifdef __APPLE__
-                    std::string cmd = "open '" + sel.pdv + "'";
-#else
-                    std::string cmd = "xdg-open '" + sel.pdv + "'";
+                    std::string cmd = "xdg-open \"" + burst.dir + "\"";
 #endif
                     system(cmd.c_str());
                 }
-                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Opens the pulses in the triq.org pulse viewer (sends them to that site).\nÖffnet die Pulse im Pulse-Viewer von triq.org (schickt sie an diese Seite)."); }
-            }
-            // listen: demodulate the capture and play it
-            ImGui::SameLine();
-            if (ImGui::Button(playing ? "Stop##sigana_cap_listen" : "Listen##sigana_cap_listen")) {
-                if (playing) { stopPlayback(); }
-                else { listen(sel); }
-            }
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(70);
-            ImGui::Combo("##sigana_cap_lmode", &listenMode, "NFM\0AM\0WFM\0");
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(70);
-            ImGui::Combo("##sigana_cap_lspeed", &listenSpeed, "1x\0" "0.5x\0" "0.25x\0");
-            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Slower playback makes data tones and their steps easier to hear (lower pitch).\nLangsamer abgespielt sind Datentöne und ihre Wechsel besser zu hören (tiefer)."); }
-            ImGui::SameLine();
-            if (ImGui::Button("Delete##sigana_cap_del")) {
-                burst.erase(sel.id);
-                selCapture = 0;
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Shows the IQ file: cf32, signal at 0 Hz, rate in the file name. Opens in Universal Radio Hacker, inspectrum, rtl_433 -r.\nZeigt die IQ-Datei: cf32, Signal bei 0 Hz, Rate im Dateinamen. Lässt sich in Universal Radio Hacker, inspectrum, rtl_433 -r öffnen."); }
+                if (!sel.pdv.empty()) {
+                    if (capui::button(fl, "##sigana_cap_pdv", "Pulse viewer", capui::WEB, capui::TEAL)) {
+#ifdef __APPLE__
+                        std::string cmd = "open '" + sel.pdv + "'";
+#else
+                        std::string cmd = "xdg-open '" + sel.pdv + "'";
+#endif
+                        system(cmd.c_str());
+                    }
+                    if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Opens the pulses in the triq.org pulse viewer (sends them to that site).\nÖffnet die Pulse im Pulse-Viewer von triq.org (schickt sie an diese Seite)."); }
+                }
+                // listen: demodulate the capture and play it
+                if (capui::button(fl, "##sigana_cap_listen", playing ? "Stop" : "Listen", playing ? capui::STOP : capui::PLAY, playing ? capui::ORANGE : capui::GREEN)) {
+                    if (playing) { stopPlayback(); }
+                    else { listen(sel); }
+                }
+                const float cw = ImGui::CalcTextSize("0.25x").x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2;
+                fl.place(cw);
+                ImGui::SetNextItemWidth(cw);
+                ImGui::Combo("##sigana_cap_lmode", &listenMode, "NFM\0AM\0WFM\0");
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Demodulation for Listen.\nDemodulation zum Anhören."); }
+                fl.place(cw);
+                ImGui::SetNextItemWidth(cw);
+                ImGui::Combo("##sigana_cap_lspeed", &listenSpeed, "1x\0" "0.5x\0" "0.25x\0");
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Slower playback makes data tones and their steps easier to hear (lower pitch).\nLangsamer abgespielt sind Datentöne und ihre Wechsel besser zu hören (tiefer)."); }
+                if (capui::button(fl, "##sigana_cap_del", "Delete", capui::TRASH, capui::RED)) {
+                    burst.erase(sel.id);
+                    selCapture = 0;
+                }
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Removes this capture and its file.\nEntfernt diesen Mitschnitt und seine Datei."); }
             }
 
             ImGui::BeginChild("##sigana_cap_detail", ImVec2(0, 0), false);
@@ -755,23 +906,31 @@ private:
                 if (ImGui::CollapsingHeader("Classifier details##sigana_cap_cls")) { drawClassDetails(sel.dig, ImGui::GetContentRegionAvail().x); }
             }
             if (!sel.pulses.empty()) {
+                ImGui::PushTextWrapPos(0);
                 ImGui::TextColored(sel.irregular ? ImVec4(1, 0.6f, 0.3f, 1) : ImVec4(0.8f, 0.8f, 0.8f, 1), "Pulses: %s", sel.pulses.c_str());
+                ImGui::PopTextWrapPos();
                 if (sel.irregular && ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("The on/off times follow no pattern: interference (power supplies, LED drivers, motors) or broken pieces of packets. There is nothing to decode.\n"
                                       "Die Ein/Aus-Zeiten folgen keinem Muster: Störung (Netzteile, LED-Treiber, Motoren) oder Bruchstücke von Paketen. Da gibt es nichts zu dekodieren.");
                 }
             }
-            if (!sel.guess.empty()) { ImGui::Text("rtl_433: %s", sel.guess.c_str()); }
+            if (!sel.guess.empty()) {
+                ImGui::PushTextWrapPos(0);
+                ImGui::Text("rtl_433: %s", sel.guess.c_str());
+                ImGui::PopTextWrapPos();
+            }
             if (!sel.flex.empty() && !sel.irregular) {
                 ImGui::Spacing();
                 ImGui::TextUnformatted("Build a decoder from this signal:");
-                ImGui::SetNextItemWidth(160);
+                capui::Flow dfl;
+                const float iw = std::min(160.0f, ImGui::GetContentRegionAvail().x);
+                dfl.place(iw);
+                ImGui::SetNextItemWidth(iw);
                 ImGui::InputTextWithHint("##sigana_dec_name", "name, e.g. Garage", decName, sizeof(decName));
-                ImGui::SameLine();
                 std::string nm;
                 for (char ch : std::string(decName)) { if (isalnum((unsigned char)ch) || ch == '_' || ch == '-') { nm += ch; } }
                 if (nm.empty()) { ImGui::BeginDisabled(); }
-                if (ImGui::Button("Create decoder##sigana_dec_make")) {
+                if (capui::button(dfl, "##sigana_dec_make", "Create decoder", capui::PLUS, capui::GREEN)) {
                     // rtl_433's suggestion with our name; it runs on every capture from now on
                     std::string spec = sel.flex;
                     size_t np = spec.find("n=");
@@ -795,16 +954,18 @@ private:
                     ImGui::SetTooltip("rtl_433 measured the pulse lengths and suggests a decoder (%s). Saved under your name, it decodes this signal into bits from now on, in every capture.\n"
                                       "rtl_433 hat die Pulslängen vermessen und schlägt einen Decoder vor. Unter deinem Namen gespeichert, dekodiert er dieses Signal ab jetzt in jedem Mitschnitt zu Bits.", sel.flex.c_str());
                 }
-                ImGui::SameLine();
-                if (ImGui::Button("Decode again##sigana_dec_again")) {
+                if (capui::button(dfl, "##sigana_dec_again", "Decode again", capui::REFRESH, capui::BLUE)) {
                     const int id = sel.id;
                     std::thread([this, id]() { burst.redecode(id); }).detach();
                 }
             }
             if (!sel.bits.empty()) {
+                ImGui::AlignTextToFramePadding();
                 ImGui::TextUnformatted("Bits:");
                 ImGui::SameLine();
-                if (ImGui::SmallButton("Copy##sigana_cap_copybits")) { ImGui::SetClipboardText(sel.bits.c_str()); }
+                capui::Flow bfl;
+                bfl.first = true;
+                if (capui::button(bfl, "##sigana_cap_copybits", "Copy", capui::COPY, capui::GREY)) { ImGui::SetClipboardText(sel.bits.c_str()); }
                 ImGui::PushTextWrapPos(0);
                 ImGui::TextColored(ImVec4(0.9f, 0.9f, 0.6f, 1), "%s", sel.bits.c_str());
                 ImGui::PopTextWrapPos();
@@ -821,7 +982,16 @@ private:
                 ImGui::PlotLines("##sigana_cap_frq", sel.freqPlot.data(), (int)sel.freqPlot.size(), 0, NULL, fmin - pad, fmax + pad, ImVec2(pw, 70));
             }
             if (!sel.analysis.empty() && ImGui::CollapsingHeader("Pulse analysis (rtl_433)##sigana_cap_ana")) {
-                ImGui::InputTextMultiline("##sigana_cap_anatext", (char*)sel.analysis.c_str(), sel.analysis.size() + 1, ImVec2(pw, 260), ImGuiInputTextFlags_ReadOnly);
+                {
+                    capui::Flow afl;
+                    if (capui::button(afl, "##sigana_cap_anacopy", "Copy", capui::COPY, capui::GREY)) { ImGui::SetClipboardText(sel.analysis.c_str()); }
+                }
+                // wrapped, so long lines never need a horizontal scrollbar
+                ImGui::BeginChild("##sigana_cap_anatext", ImVec2(pw, 260), true);
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextUnformatted(sel.analysis.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndChild();
             }
             ImGui::EndChild();
         }
@@ -1612,7 +1782,6 @@ private:
             if (c.contains("captureTrigger")) { burst.settings.trigger = (float)c["captureTrigger"]; }
             if (c.contains("captureMerge")) { burst.settings.mergeHz = (float)c["captureMerge"]; }
             if (c.contains("captureWindow")) { showCaptures = c["captureWindow"]; }
-            if (c.contains("captureRtl433")) { burst.settings.useRtl433 = (bool)c["captureRtl433"]; }
             if (c.contains("identifyKeep")) { idEngine.keepDecoder = (bool)c["identifyKeep"]; }
             if (c.contains("identifyTimeout")) { idEngine.timeoutSec = std::clamp<double>((double)c["identifyTimeout"], 10.0, 1800.0); }
             if (c.contains("captureDecoders") && c["captureDecoders"].is_object()) {
@@ -1641,7 +1810,6 @@ private:
         config.conf[name]["captureTrigger"] = (float)burst.settings.trigger;
         config.conf[name]["captureMerge"] = (float)burst.settings.mergeHz;
         config.conf[name]["captureWindow"] = showCaptures;
-        config.conf[name]["captureRtl433"] = (bool)burst.settings.useRtl433;
         config.conf[name]["identifyKeep"] = idEngine.keepDecoder;
         config.conf[name]["identifyTimeout"] = idEngine.timeoutSec;
         config.conf[name]["captureIgnore"] = ignoreList;
