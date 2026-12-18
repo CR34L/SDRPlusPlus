@@ -21,6 +21,9 @@ namespace displaymenu {
     int selectedWindow = 0;
     int fftRate = 20;
     int maxFps = 0;
+    int fontScaleId = 3;
+    const float fontScaleValues[] = { 0.8f, 0.85f, 0.9f, 1.0f, 1.1f };
+    const char* fontScaleTxt = "80%\0" "85%\0" "90%\0" "100%\0" "110%\0";
     int maxFpsId = 0;
     const int maxFpsValues[] = { 0, 60, 30, 20 };
     const char* maxFpsTxt = "Display rate\0" "60 fps\0" "30 fps\0" "20 fps\0";
@@ -123,6 +126,9 @@ namespace displaymenu {
         uiScales.define(3.0f, "300%", 3.0f);
         uiScales.define(4.0f, "400%", 4.0f);
         uiScaleId = uiScales.valueId(style::uiScale);
+        for (int i = 0; i < IM_ARRAYSIZE(fontScaleValues); i++) {
+            if (std::abs(fontScaleValues[i] - style::fontScale) < 0.01f) { fontScaleId = i; }
+        }
     }
 
     void setWaterfallShown(bool shown) {
@@ -227,6 +233,17 @@ namespace displaymenu {
             core::configManager.release(true);
             restartRequired = true;
         }
+
+        ImGui::LeftLabel("Font Size");
+        ImGui::FillWidth();
+        if (ImGui::Combo("##sdrpp_font_scale", &fontScaleId, fontScaleTxt)) {
+            core::configManager.acquire();
+            core::configManager.conf["fontScale"] = fontScaleValues[fontScaleId];
+            core::configManager.release(true);
+            restartRequired = true;
+        }
+        SmGui::Hint("Smaller text fits more into the sidebar on small screens (e.g. 13\" MacBook: 85-90 %). Takes effect after a restart.\n"
+                    "Kleinere Schrift bringt mehr in die Seitenleiste auf kleinen Bildschirmen (z. B. 13\"-MacBook: 85-90 %). Wirkt nach einem Neustart.");
 
         ImGui::LeftLabel("Max UI Framerate");
         ImGui::FillWidth();

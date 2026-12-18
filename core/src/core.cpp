@@ -125,6 +125,7 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["fftHeight"] = 300;
     defConfig["fftRate"] = 20;
     defConfig["maxFps"] = 0;
+    defConfig["fontScale"] = 1.0;
     defConfig["fftSize"] = 65536;
     defConfig["fftWindow"] = 2;
     defConfig["showHints"] = true;
@@ -411,6 +412,7 @@ int sdrpp_main(int argc, char* argv[]) {
 
     // Load UI scaling
     style::uiScale = core::configManager.conf["uiScale"];
+    style::fontScale = std::clamp<float>(core::configManager.conf["fontScale"], 0.7f, 1.3f);
 
     core::configManager.release(true);
 
