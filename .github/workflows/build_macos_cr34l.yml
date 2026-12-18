@@ -43,6 +43,14 @@ jobs:
           if: steps.cache.outputs.cache-hit != 'true'
           run: bash macos/build_deps.sh "$DEPS"
 
+        - name: TETRA speech codec (ETSI, not redistributable, fetched from etsi.org)
+          run: |
+              # the script checks the download with md5sum, which macOS lacks
+              mkdir -p "$HOME/bin" && printf '#!/bin/sh\nexec md5 -r "$@"\n' > "$HOME/bin/md5sum" && chmod +x "$HOME/bin/md5sum"
+              export PATH="$HOME/bin:$PATH"
+              cd decoder_modules/tetra_demodulator/src/decoder/etsi_codec-patches && sh download_and_patch.sh > /dev/null
+              test -f ../codec/c-code/channel.h
+
         - name: Configure
           run: |
               export PKG_CONFIG_PATH="$DEPS/lib/pkgconfig" PKG_CONFIG_LIBDIR="$DEPS/lib/pkgconfig"
