@@ -47,10 +47,10 @@ option(OPT_BUILD_PORTAUDIO_SINK "Build PortAudio Sink Module (Dependencies: port
 
 # Decoders
 option(OPT_BUILD_ATV_DECODER "Build ATV decoder (no dependencies required)" ON)
-option(OPT_BUILD_DAB_DECODER "Build the DAB/DAB+ decoder (no dependencies required)" OFF)
+option(OPT_BUILD_DAB_DECODER "Build the DAB/DAB+ decoder (no dependencies required)" ON)
 option(OPT_BUILD_FALCON9_DECODER "Build the falcon9 live decoder (Dependencies: ffplay)" OFF)
-option(OPT_BUILD_KG_SSTV_DECODER "Build the KG SSTV (KG-STV) decoder module (no dependencies required)" OFF)
-option(OPT_BUILD_M17_DECODER "Build the M17 decoder module (Dependencies: codec2)" OFF)
+option(OPT_BUILD_KG_SSTV_DECODER "Build the KG SSTV (KG-STV) decoder module (no dependencies required)" ON)
+option(OPT_BUILD_M17_DECODER "Build the M17 decoder module (Dependencies: codec2)" ON)
 option(OPT_BUILD_TETRA_DEMODULATOR "Build the TETRA demodulator/decoder module (needs the ETSI codec, see build-mac.sh)" OFF)
 option(OPT_BUILD_METEOR_DEMODULATOR "Build the meteor demodulator module (no dependencies required)" ON)
 option(OPT_BUILD_APT_DECODER "Build the NOAA APT weather-image decoder (no dependencies required)" ON)
@@ -59,9 +59,15 @@ option(OPT_BUILD_ISM_DECODER "ISM band (433/868 MHz) live decoder, runs rtl_433 
 option(OPT_BUILD_DIGITAL_VOICE_DECODER "DMR/dPMR/NXDN/P25 decoder (Dependencies: mbelib for voice)" ON)
 option(OPT_BUILD_APRS_DECODER "APRS / AX.25 AFSK1200 decoder (no dependencies required)" ON)
 option(OPT_BUILD_RADIO "Main audio modulation decoder (AM, FM, SSB, etc...)" ON)
+option(OPT_BUILD_CW_DECODER "CR34L: Morse code (CW) decoder" ON)
+option(OPT_BUILD_TONE_DECODER "CR34L: DTMF, 5-tone (ZVEI/CCIR/EEA), CTCSS/DCS decoder" ON)
+option(OPT_BUILD_ACARS_DECODER "CR34L: ACARS decoder (airband)" ON)
+option(OPT_BUILD_VDL2_DECODER "CR34L: VDL Mode 2 decoder (airband)" ON)
+option(OPT_BUILD_AIS_DECODER "CR34L: AIS decoder (marine)" ON)
+option(OPT_BUILD_ADSB_DECODER "CR34L: ADS-B / Mode S decoder (1090 MHz)" ON)
 option(OPT_BUILD_RYFI_DECODER "RyFi data link decoder" OFF)
 option(OPT_BUILD_VOR_RECEIVER "VOR beacon receiver" OFF)
-option(OPT_BUILD_WEATHER_SAT_DECODER "Build the HRPT decoder module (no dependencies required)" OFF)
+option(OPT_BUILD_WEATHER_SAT_DECODER "Build the HRPT decoder module (no dependencies required)" ON)
 
 # Misc
 option(OPT_BUILD_DISCORD_PRESENCE "Build the Discord Rich Presence module" ON)
@@ -319,6 +325,30 @@ endif (OPT_BUILD_DIGITAL_VOICE_DECODER)
 if (OPT_BUILD_APRS_DECODER)
 add_subdirectory("decoder_modules/aprs_decoder")
 endif (OPT_BUILD_APRS_DECODER)
+
+if (OPT_BUILD_CW_DECODER)
+add_subdirectory("decoder_modules/cw_decoder")
+endif (OPT_BUILD_CW_DECODER)
+
+if (OPT_BUILD_TONE_DECODER)
+add_subdirectory("decoder_modules/tone_decoder")
+endif (OPT_BUILD_TONE_DECODER)
+
+if (OPT_BUILD_ACARS_DECODER)
+add_subdirectory("decoder_modules/acars_decoder")
+endif (OPT_BUILD_ACARS_DECODER)
+
+if (OPT_BUILD_VDL2_DECODER)
+add_subdirectory("decoder_modules/vdl2_decoder")
+endif (OPT_BUILD_VDL2_DECODER)
+
+if (OPT_BUILD_AIS_DECODER)
+add_subdirectory("decoder_modules/ais_decoder")
+endif (OPT_BUILD_AIS_DECODER)
+
+if (OPT_BUILD_ADSB_DECODER)
+add_subdirectory("decoder_modules/adsb_decoder")
+endif (OPT_BUILD_ADSB_DECODER)
 
 if (OPT_BUILD_RADIO)
 add_subdirectory("decoder_modules/radio")
