@@ -30,3 +30,6 @@ extras/
 
 # agent tool state
 .omc/
+
+# Local secrets
+.env
