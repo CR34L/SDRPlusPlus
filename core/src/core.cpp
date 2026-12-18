@@ -126,6 +126,9 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["fftRate"] = 20;
     defConfig["maxFps"] = 0;
     defConfig["fontScale"] = 1.0;
+    defConfig["jogDial"]["show"] = false;
+    defConfig["jogDial"]["coarse"] = 0;
+    defConfig["jogDial"]["fine"] = 2;
     defConfig["fftSize"] = 65536;
     defConfig["fftWindow"] = 2;
     defConfig["showHints"] = true;

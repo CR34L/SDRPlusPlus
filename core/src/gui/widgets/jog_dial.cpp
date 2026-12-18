@@ -1,5 +1,8 @@
 #include <gui/widgets/jog_dial.h>
 #include <gui/widgets/band_info.h>
+#include <gui/main_window.h>
+#include <gui/tuner.h>
+#include <gui/auto_lock.h>
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <core.h>
@@ -74,12 +77,47 @@ namespace jogdial {
             return r;
         }
 
-        double currentFreq() { return (double)gui::freqSelect.frequency; }
+        // while the knob is being turned, auto tune leaves the VFO alone
+        const char* CLAIM = "Tuning knob";
+        std::string claimedVfo;
+        double lastTuneT = 0;
 
+        // the selected VFO's real frequency (the display may lag a frame behind)
+        double currentFreq() {
+            const std::string& v = gui::waterfall.selectedVFO;
+            auto it = gui::waterfall.vfos.find(v);
+            if (v.empty() || it == gui::waterfall.vfos.end()) { return gui::waterfall.getCenterFrequency(); }
+            return gui::waterfall.getCenterFrequency() + it->second->generalOffset;
+        }
+
+        // tune right away, like the scroll wheel on the waterfall does (a deferred
+        // "frequency changed" flag gets dropped when something else moves the VFO
+        // in the same frame)
         void tuneTo(double f) {
             if (f < 0) { f = 0; }
-            gui::freqSelect.setFrequency((int64_t)std::llround(f));
-            gui::freqSelect.frequencyChanged = true;  // the main window tunes and saves it
+            f = (double)std::llround(f);
+            const std::string vfo = gui::waterfall.selectedVFO;
+            if (!vfo.empty() && autolock::claimedBy(vfo).empty()) {
+                autolock::claim(vfo, CLAIM);
+                claimedVfo = vfo;
+            }
+            lastTuneT = ImGui::GetTime();
+            tuner::tune(gui::mainWindow.getTuningMode(), vfo, f);
+            gui::freqSelect.setFrequency((int64_t)f);
+            gui::freqSelect.frequencyChanged = false;
+            core::configManager.acquire();
+            core::configManager.conf["frequency"] = gui::waterfall.getCenterFrequency();
+            auto it = gui::waterfall.vfos.find(vfo);
+            if (!vfo.empty() && it != gui::waterfall.vfos.end()) { core::configManager.conf["vfoOffsets"][vfo] = it->second->generalOffset; }
+            core::configManager.release(true);
+        }
+
+        // hand the VFO back to auto tune 3 s after the last turn
+        void releaseClaim(bool force) {
+            if (claimedVfo.empty()) { return; }
+            if (!force && ImGui::GetTime() - lastTuneT < 3.0) { return; }
+            if (autolock::claimedBy(claimedVfo) == CLAIM) { autolock::release(claimedVfo); }
+            claimedVfo.clear();
         }
 
         // coarse steps land on the raster grid, fine steps move freely
@@ -94,19 +132,16 @@ namespace jogdial {
         void stepFine(int n) { tuneTo(currentFreq() + n * FINE[fineId]); }
 
         // turns the accumulated fractional detents into whole steps
+        // the drawn knob follows the input continuously, the frequency moves in whole detents
         void feed(float& acc, float detents, bool coarse) {
+            if (coarse) { coarseAngle += detents * COARSE_DETENT; }
+            else { fineAngle += detents * FINE_DETENT; }
             acc += detents;
             const int n = (int)acc;
             if (n == 0) { return; }
             acc -= n;
-            if (coarse) {
-                coarseAngle += n * COARSE_DETENT;
-                stepCoarse(n);
-            }
-            else {
-                fineAngle += n * FINE_DETENT;
-                stepFine(n);
-            }
+            if (coarse) { stepCoarse(n); }
+            else { stepFine(n); }
         }
 
         void fmtFreq(char* buf, size_t len, double f) {
@@ -142,6 +177,18 @@ namespace jogdial {
             // inner knob with a finger dimple
             dl->AddCircleFilled(c, r, hotInner ? knobHot : knobCol, 48);
             dl->AddCircle(c, r, IM_COL32(20, 22, 26, 255), 48, 2.0f);
+            // circle gesture feedback: arc filling up while it is being recognised,
+            // lit rim once it tunes
+            if (circleArmed && ImGui::GetTime() - circleMoveT < 0.3) {
+                dl->AddCircle(c, r - 2, accent, 48, 3.0f);
+            }
+            else if (circleHave && fabsf(circleArm) > 0.2f && ImGui::GetTime() - circleMoveT < 0.3) {
+                const float frac = std::min(1.0f, fabsf(circleArm) / CIRCLE_ARM);
+                const float a0 = -(float)M_PI_2;
+                const float dir = circleArm > 0 ? 1.0f : -1.0f;
+                dl->PathArcTo(c, r - 2, a0, a0 + dir * frac * 2 * (float)M_PI, 48);
+                dl->PathStroke(IM_COL32(80, 170, 255, 140), 0, 3.0f);
+            }
             {
                 const ImVec2 d(cosf(fineAngle - (float)M_PI_2), sinf(fineAngle - (float)M_PI_2));
                 dl->AddCircleFilled(ImVec2(c.x + d.x * r * 0.62f, c.y + d.y * r * 0.62f), r * 0.16f, tickCol, 20);
@@ -150,7 +197,7 @@ namespace jogdial {
     }
 
     // one "Label  [<]  value  [>]" row; scrolling over it steps through the values
-    static void stepRow(const char* label, const char* id, const char* value, int& idx, int n, float W, const char* tip) {
+    static void stepRow(const char* label, const char* id, const char* value, int& idx, int n, float W) {
         const float s = style::uiScale;
         const float lw = ImGui::CalcTextSize("Coarse").x + 10 * s;
         const float ab = ImGui::GetFrameHeight();
@@ -173,7 +220,6 @@ namespace jogdial {
         ImGui::GetWindowDrawList()->AddRectFilled(vp, ImVec2(vp.x + vw, vp.y + ab), vh ? IM_COL32(50, 55, 64, 255) : IM_COL32(30, 33, 39, 255), 4 * s);
         ImGui::GetWindowDrawList()->AddText(ImVec2(vp.x + (vw - ts.x) / 2, vp.y + (ab - ts.y) / 2), ImGui::GetColorU32(ImGuiCol_Text), value);
         if (vh) {
-            ImGui::SetTooltip("%s\nArrows, scroll or right-click to change.", tip);
             static float acc = 0;
             acc += ImGui::GetIO().MouseWheel;
             if (acc >= 1) { d = 1; acc = 0; }
@@ -219,7 +265,8 @@ namespace jogdial {
         circleMoveT = now;
         circleSeg.x += d.x;
         circleSeg.y += d.y;
-        const float minSeg = 4.0f * style::uiScale;
+        // pointer positions are whole pixels: short segments have a noisy direction
+        const float minSeg = 8.0f * style::uiScale;
         if (circleSeg.x * circleSeg.x + circleSeg.y * circleSeg.y < minSeg * minSeg) { return; }
         const float h = atan2f(circleSeg.y, circleSeg.x);  // screen y is down: clockwise = increasing
         circleSeg = ImVec2(0, 0);
@@ -238,7 +285,7 @@ namespace jogdial {
             return;
         }
         if (!circleArmed) {
-            circleArm = (circleArm * dh < 0) ? dh : circleArm + dh;  // a change of direction starts over
+            circleArm += dh;  // noise and counter-curves cancel out, only real circling adds up
             if (fabsf(circleArm) >= CIRCLE_ARM) { circleArmed = true; }
             return;
         }
@@ -262,13 +309,17 @@ namespace jogdial {
         if (s == shown) { return; }
         shown = s;
         hoveredLast = pressedOnUs = false;
+        if (!s) { releaseClaim(true); }
         save();
     }
     void toggle() { setShown(!shown); }
     bool capturesMouse() { return shown && (hoveredLast || pressedOnUs); }
 
     void draw() {
+        // no hover tooltips anywhere while the knob is shown: they pop up all the time while circling
+        ImGui::SetTooltipsSuppressed(shown);
         if (!shown) { return; }
+        releaseClaim(false);
         circleGesture();
         const float s = style::uiScale;
         const float R = 108.0f * s, r = 60.0f * s;
@@ -354,14 +405,6 @@ namespace jogdial {
         const bool hotInner = dragRing == 2 || (hov && overInner && !dragRing);
         drawKnob(ImGui::GetWindowDrawList(), c, R, r, hotOuter, hotInner);
 
-        // help only while the pointer rests, not while circling
-        if (hov && !dragRing && (!circleArmed || ImGui::GetTime() - circleMoveT > 0.8)) {
-            ImGui::BeginTooltip();
-            ImGui::TextUnformatted("Outer ring: coarse (channel raster)\nInner knob: fine\n\n"
-                                   "Fine tuning: draw circles with one finger anywhere\non the screen (no click), clockwise = up.\nAlso: drag around the knob, or swipe with two fingers on it.\n"
-                                   "Shift + scroll: the other ring.  Right-click: steps.");
-            ImGui::EndTooltip();
-        }
 
         // step selection
         if (ImGui::BeginPopupContextItem("##jog_steps")) {
@@ -391,8 +434,8 @@ namespace jogdial {
             fmtStep(tmp, sizeof(tmp), coarseStep(f));
             snprintf(cs, sizeof(cs), coarseId == 0 ? "Auto %s" : "%s", tmp);
             fmtStep(fs, sizeof(fs), FINE[fineId]);
-            stepRow("Coarse", "coarse", cs, coarseId, N_COARSE, W, "Outer ring step. Auto = channel raster of the band at this frequency.");
-            stepRow("Fine", "fine", fs, fineId, N_FINE, W, "Inner knob step.");
+            stepRow("Coarse", "coarse", cs, coarseId, N_COARSE, W);
+            stepRow("Fine", "fine", fs, fineId, N_FINE, W);
         }
 
         // close button in the top-right corner
@@ -404,7 +447,6 @@ namespace jogdial {
             ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(0, 0, 0, 0));
             if (ImGui::Button("x##jog_close", ImVec2(bw, bw * 0.8f))) { setShown(false); }
             ImGui::PopStyleColor();
-            if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Hide the tuning knob (J)"); }
             ImGui::SetCursorPos(keep);
         }
 
