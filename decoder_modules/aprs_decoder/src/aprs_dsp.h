@@ -1,10 +1,12 @@
 #pragma once
-// APRS / AX.25 AFSK1200 receiver DSP.
+// Packet radio / APRS (AX.25) receiver DSP: AFSK1200 (Bell 202), 9600 Bd G3RUH FSK and 300 Bd HF FSK.
 // GUI independent: takes complex baseband (interleaved float I/Q) at the configured
 // sample rate (48 kHz by default), FM demodulates it, demodulates Bell 202 AFSK with
 // several parallel slicers (different mark/space gain ratios to cope with pre-/de-emphasis),
 // recovers the bit clock with a Direwolf-style DPLL, does NRZI decoding, HDLC flag detection,
 // bit unstuffing and FCS (CRC-16-CCITT) checking. Valid frames from all slicers are deduplicated.
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -145,10 +147,10 @@ namespace aprs {
         explicit AfskDemod(double samplerate = 48000.0, double baud = 1200.0, double mark = 1200.0, double space = 2200.0) {
             fs = samplerate;
 
-            // Band-pass pre-filter (900..2500 Hz), Blackman windowed sinc
+            // Band-pass pre-filter (900..2500 Hz for Bell 202), Blackman windowed sinc
             int bpLen = (int)std::lround(fs / baud * 2.0) | 1;
             std::vector<float> bp(bpLen);
-            double f1 = 900.0 / fs, f2 = 2500.0 / fs;
+            double f1 = (std::min(mark, space) - 0.25 * baud) / fs, f2 = (std::max(mark, space) + 0.25 * baud) / fs;
             int mid = bpLen / 2;
             for (int i = 0; i < bpLen; i++) {
                 int k = i - mid;
@@ -275,50 +277,231 @@ namespace aprs {
         std::deque<Slicer> slicers;
     };
 
-    // Complete receiver: complex baseband -> FM demod -> AFSK -> deduplicated AX.25 frames
+    // Windowed-sinc (Blackman) low-pass, unity DC gain
+    inline std::vector<float> lowpassTaps(int n, double cutoff, double fs) {
+        if (n < 1) { n = 1; }
+        std::vector<float> t(n);
+        double fc = cutoff / fs;
+        double mid = (n - 1) / 2.0;
+        double sum = 0.0;
+        for (int i = 0; i < n; i++) {
+            double k = i - mid;
+            double h = (std::fabs(k) < 1e-9) ? 2.0 * fc : std::sin(2.0 * M_PI * fc * k) / (M_PI * k);
+            double w = (n > 1) ? 0.42 - 0.5 * std::cos(2.0 * M_PI * i / (n - 1)) + 0.08 * std::cos(4.0 * M_PI * i / (n - 1)) : 1.0;
+            t[i] = (float)(h * w);
+            sum += t[i];
+        }
+        for (auto& v : t) { v = (float)(v / sum); }
+        return t;
+    }
+
+    // FM discriminator: angle of z[n] * conj(z[n-1]), radians per sample
+    struct FmDisc {
+        float lastRe = 1.0f, lastIm = 0.0f;
+        inline float process(float re, float im) {
+            float pr = re * lastRe + im * lastIm;
+            float pi = im * lastRe - re * lastIm;
+            lastRe = re;
+            lastIm = im;
+            return std::atan2(pi, pr);
+        }
+    };
+
+    // Check that the frame starts with a plausible AX.25 address field (dst, src, up to 8 digipeaters,
+    // upper case letters / digits / trailing spaces, address extension bit set on the last one) followed
+    // by a control byte. Rejects most CRC false positives on noise.
+    inline bool validAx25Address(const uint8_t* d, int len) {
+        int pos = 0;
+        for (int a = 0; a < 10; a++) {
+            if (pos + 7 > len) { return false; }
+            bool space = false;
+            for (int i = 0; i < 6; i++) {
+                uint8_t c = d[pos + i];
+                if (c & 1) { return false; }
+                char ch = (char)(c >> 1);
+                if (ch == ' ') {
+                    if (i == 0) { return false; }
+                    space = true;
+                    continue;
+                }
+                if (space) { return false; } // characters after padding
+                if (!((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))) { return false; }
+            }
+            bool last = d[pos + 6] & 1;
+            pos += 7;
+            if (last) { return a >= 1 && pos < len; }
+        }
+        return false;
+    }
+
+    // Binary FSK demodulator working on FM discriminator output: low-pass, adaptive threshold,
+    // several slicers, DPLL clock recovery, optional G3RUH descrambler (x^17 + x^12 + 1), NRZI + HDLC.
+    // Used for 9600 Bd G3RUH (scrambled) and 300 Bd HF packet (plain 200 Hz shift FSK).
+    class FskDemod {
+    public:
+        // frame without FCS, crc ok, slicer index
+        std::function<void(const std::vector<uint8_t>&, bool, int)> onFrame;
+
+        FskDemod(double samplerate, double baud, bool scrambled) : fs(samplerate), descramble(scrambled) {
+            double sps = fs / baud;
+            lpf.init(lowpassTaps(((int)std::lround(sps * 4.0)) | 1, baud * 0.6, fs));
+            attack = (float)(1.0 - std::exp(-1.0 / (sps * 0.5)));
+            decay = (float)(1.0 - std::exp(-1.0 / (sps * 60.0)));
+            pllStep = (int32_t)(uint32_t)std::llround(4294967296.0 * baud / fs);
+            // Threshold offsets relative to the peak-valley span (centre plus slight shifts for asymmetric signals)
+            const float offsets[] = { 0.0f, -0.12f, 0.12f };
+            for (int i = 0; i < 3; i++) {
+                slicers.emplace_back();
+                Slicer& s = slicers.back();
+                s.offset = offsets[i];
+                s.hdlc.onFrame = [this, i](const std::vector<uint8_t>& f, bool ok) {
+                    if (onFrame) { onFrame(f, ok, i); }
+                };
+            }
+        }
+
+        void process(const float* in, int count) {
+            for (int i = 0; i < count; i++) {
+                float x = lpf.process(in[i]);
+                if (x >= peak) { peak += attack * (x - peak); }
+                else { peak += decay * (x - peak); }
+                if (x <= valley) { valley += attack * (x - valley); }
+                else { valley += decay * (x - valley); }
+                float mid = 0.5f * (peak + valley);
+                float span = peak - valley;
+                for (auto& sl : slicers) { runSlicer(sl, x - (mid + sl.offset * span)); }
+            }
+        }
+
+    private:
+        struct Slicer {
+            float offset = 0.0f;
+            int32_t pll = 0;
+            int prevSym = 0;
+            uint32_t lfsr = 0;
+            HdlcDecoder hdlc;
+        };
+
+        inline void runSlicer(Slicer& sl, float d) {
+            int sym = (d > 0.0f) ? 1 : 0;
+            int32_t prev = sl.pll;
+            sl.pll = (int32_t)((uint32_t)sl.pll + (uint32_t)pllStep);
+            if (prev > 0 && sl.pll < 0) {
+                int bit = sym;
+                if (descramble) {
+                    sl.lfsr = (sl.lfsr << 1) | (uint32_t)bit;
+                    bit ^= (int)((sl.lfsr >> 12) & 1) ^ (int)((sl.lfsr >> 17) & 1);
+                }
+                sl.hdlc.pushRawBit(bit);
+            }
+            if (sym != sl.prevSym) {
+                float inertia = sl.hdlc.inFrame() ? 0.74f : 0.50f;
+                sl.pll = (int32_t)((float)sl.pll * inertia);
+            }
+            sl.prevSym = sym;
+        }
+
+        double fs;
+        bool descramble;
+        RealFir lpf;
+        float attack, decay;
+        float peak = 0.0f, valley = 0.0f;
+        int32_t pllStep;
+        std::deque<Slicer> slicers;
+    };
+
+    enum RxMode {
+        RX_MODE_AUTO = 0, // 1200 + 9600 in parallel
+        RX_MODE_1200 = 1,
+        RX_MODE_9600 = 2,
+        RX_MODE_300 = 3,  // HF 300 Bd, 200 Hz shift (1600/1800 Hz audio tones), VFO centred between the tones
+        RX_MODE_ALL = 4   // 1200 + 9600 + 300 (offline analysis)
+    };
+
+    // Complete receiver: complex baseband (48 kHz by default) -> per-branch channel filter -> FM demod ->
+    // AFSK1200 / G3RUH 9600 / HF 300 demodulators -> deduplicated, address-checked AX.25 frames.
     class Receiver {
     public:
-        // Called with each unique valid AX.25 frame (without FCS)
-        std::function<void(const std::vector<uint8_t>&)> onPacket;
+        // Called with each unique valid AX.25 frame (without FCS) and the baud rate it was received with
+        std::function<void(const std::vector<uint8_t>&, int)> onPacket;
 
-        explicit Receiver(double samplerate = 48000.0) : demod(samplerate), fs(samplerate) {
-            demod.onFrame = [this](const std::vector<uint8_t>& f, bool ok, int idx) { handleFrame(f, ok, idx); };
+        explicit Receiver(double samplerate = 48000.0) :
+            fs(samplerate),
+            dec300(std::max(1, (int)std::lround(samplerate / 4800.0))),
+            afsk(samplerate),
+            g3ruh(samplerate, 9600.0, true),
+            hf(samplerate / std::max(1, (int)std::lround(samplerate / 4800.0)), 300.0, false) {
+            auto t1 = lowpassTaps(63, 7500.0, fs);
+            lp1[0].init(t1);
+            lp1[1].init(t1);
+            auto t9 = lowpassTaps(31, 11000.0, fs);
+            lp9[0].init(t9);
+            lp9[1].init(t9);
+            auto t3 = lowpassTaps(65, 450.0, fs / dec300);
+            lp3[0].init(t3);
+            lp3[1].init(t3);
+            afsk.onFrame = [this](const std::vector<uint8_t>& f, bool ok, int idx) { handleFrame(f, ok, idx, 1200); };
+            g3ruh.onFrame = [this](const std::vector<uint8_t>& f, bool ok, int idx) { handleFrame(f, ok, idx, 9600); };
+            hf.onFrame = [this](const std::vector<uint8_t>& f, bool ok, int idx) { handleFrame(f, ok, idx, 300); };
         }
+
+        // Thread safe, takes effect with the next block
+        void setMode(int m) { mode = m; }
+        int getMode() const { return mode; }
 
         // Interleaved I/Q floats, count = number of complex samples
         void processIQ(const float* iq, int count) {
-            if ((int)audio.size() < count) { audio.resize(count); }
+            int m = mode;
+            bool e1 = (m == RX_MODE_AUTO || m == RX_MODE_1200 || m == RX_MODE_ALL);
+            bool e9 = (m == RX_MODE_AUTO || m == RX_MODE_9600 || m == RX_MODE_ALL);
+            bool e3 = (m == RX_MODE_300 || m == RX_MODE_ALL);
+            if ((int)a1.size() < count) {
+                a1.resize(count);
+                a9.resize(count);
+                a3.resize(count / dec300 + 2);
+            }
+            int n1 = 0, n9 = 0, n3 = 0;
             for (int i = 0; i < count; i++) {
                 float re = iq[2 * i], im = iq[2 * i + 1];
-                // z[n] * conj(z[n-1])
-                float pr = re * lastRe + im * lastIm;
-                float pi = im * lastRe - re * lastIm;
-                audio[i] = std::atan2(pi, pr);
-                lastRe = re;
-                lastIm = im;
+                if (e1) { a1[n1++] = disc1.process(lp1[0].process(re), lp1[1].process(im)); }
+                if (e9) { a9[n9++] = disc9.process(lp9[0].process(re), lp9[1].process(im)); }
+                if (e3) {
+                    accRe += re;
+                    accIm += im;
+                    if (++accN >= dec300) {
+                        float s = 1.0f / (float)dec300;
+                        a3[n3++] = disc3.process(lp3[0].process(accRe * s), lp3[1].process(accIm * s));
+                        accRe = accIm = 0.0f;
+                        accN = 0;
+                    }
+                }
             }
-            processAudio(audio.data(), count);
-        }
-
-        // Already FM demodulated audio
-        void processAudio(const float* in, int count) {
-            demod.process(in, count);
             sampleCount += count;
+            if (n1) { afsk.process(a1.data(), n1); }
+            if (n9) { g3ruh.process(a9.data(), n9); }
+            if (n3) { hf.process(a3.data(), n3); }
         }
 
         uint64_t framesOk() const { return okCount; }
         uint64_t crcErrors() const { return crcErrCount; }
-        void resetStats() { okCount = 0; crcErrCount = 0; }
+        int lastBaud() const { return lastBaudRx; }
+        void resetStats() {
+            okCount = 0;
+            crcErrCount = 0;
+        }
 
     private:
-        void handleFrame(const std::vector<uint8_t>& f, bool ok, int idx) {
+        void handleFrame(const std::vector<uint8_t>& f, bool ok, int idx, int baud) {
+            bool addrOk = validAx25Address(f.data(), (int)f.size());
             if (!ok) {
-                // Count CRC errors on the reference (AGC) slicer only, to avoid counting duplicates
-                if (idx == 0) { crcErrCount++; }
+                // Count CRC errors on the reference slicer only (avoids duplicates) and only for frames
+                // that look like AX.25, so noise does not count as bad frames
+                if (idx == 0 && addrOk) { crcErrCount++; }
                 return;
             }
-            // Drop duplicates (same frame from another slicer). Slicers finish the same frame within
-            // a few bit times; a genuine retransmission cannot arrive within 100 ms.
+            if (!addrOk) { return; }
+            // Drop duplicates (same frame from another slicer / demodulator). Slicers finish the same frame
+            // within a few bit times; a genuine retransmission cannot arrive within 100 ms.
             uint64_t window = (uint64_t)(fs * 0.1);
             while (!recent.empty() && sampleCount - recent.front().first > window) { recent.pop_front(); }
             for (auto& r : recent) {
@@ -326,16 +509,25 @@ namespace aprs {
             }
             recent.emplace_back(sampleCount, f);
             okCount++;
-            if (onPacket) { onPacket(f); }
+            lastBaudRx = baud;
+            if (onPacket) { onPacket(f, baud); }
         }
 
-        AfskDemod demod;
         double fs;
-        std::vector<float> audio;
-        float lastRe = 1.0f, lastIm = 0.0f;
+        int dec300;
+        std::atomic<int> mode{ RX_MODE_AUTO };
+        RealFir lp1[2], lp9[2], lp3[2];
+        FmDisc disc1, disc9, disc3;
+        float accRe = 0.0f, accIm = 0.0f;
+        int accN = 0;
+        AfskDemod afsk;
+        FskDemod g3ruh;
+        FskDemod hf;
+        std::vector<float> a1, a9, a3;
         uint64_t sampleCount = 0;
         std::deque<std::pair<uint64_t, std::vector<uint8_t>>> recent;
-        uint64_t okCount = 0;
-        uint64_t crcErrCount = 0;
+        std::atomic<uint64_t> okCount{ 0 };
+        std::atomic<uint64_t> crcErrCount{ 0 };
+        std::atomic<int> lastBaudRx{ 0 };
     };
 }

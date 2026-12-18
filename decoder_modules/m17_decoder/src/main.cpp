@@ -13,6 +13,7 @@
 #include <gui/widgets/folder_select.h>
 #include <gui/widgets/symbol_diagram.h>
 #include <m17dsp.h>
+#include <decoder_probe.h>
 #include <fstream>
 #include <chrono>
 
@@ -35,6 +36,7 @@ public:
     M17DecoderModule(std::string name) : diag(0.6, 480) {
         this->name = name;
         lsf.valid = false;
+        probeLsf.valid = false;
 
         // Load config
         config.acquire();
@@ -76,9 +78,11 @@ public:
         stream.start();
 
         gui::menu.registerEntry(name, menuHandler, this, this);
+        core::modComManager.registerInterface("m17_decoder", name, moduleInterfaceHandler, this);
     }
 
     ~M17DecoderModule() {
+        core::modComManager.unregisterInterface(name);
         gui::menu.removeEntry(name);
         // Stop DSP Here
         stream.stop();
@@ -227,6 +231,7 @@ private:
             config.release(true);
         }
 
+        ImGui::Text("Frames ok/bad: %u / %u", (uint32_t)_this->decoder.stats.framesOk, (uint32_t)_this->decoder.stats.framesBad);
         ImGui::TextUnformatted("Status:");
         ImGui::SameLine();
         if (_this->decoder.isReceiving()) {
@@ -260,6 +265,51 @@ private:
         std::lock_guard lck(_this->lsfMtx);
         _this->lastUpdated = std::chrono::high_resolution_clock::now();
         _this->lsf = lsf;
+        _this->probeLsf = lsf;
+    }
+
+    // Decoder probe interface (decoder_probe.h), used by Signal Analysis
+    static void moduleInterfaceHandler(int code, void* in, void* out, void* ctx) {
+        M17DecoderModule* _this = (M17DecoderModule*)ctx;
+        M17ProbeStats& st = _this->decoder.stats;
+        if (code == DECODER_PROBE_CMD_GET_INFO && out) {
+            DecoderProbeInfo* info = (DecoderProbeInfo*)out;
+            info->version = DECODER_PROBE_VERSION;
+            info->system = "M17";
+            info->modulations = "4FSK";
+            info->symbolRate = M17_BAUDRATE;
+            info->bandwidth = 9600;
+            info->bands = "144-148 MHz, 430-440 MHz (amateur)";
+            info->settleMs = 600; // 40 ms frames, LICH in every stream frame
+            info->modes = "";
+        }
+        else if (code == DECODER_PROBE_CMD_GET_STATUS && out) {
+            DecoderProbeStatus* ps = (DecoderProbeStatus*)out;
+            uint32_t ok = st.framesOk, bad = st.framesBad;
+            ps->version = DECODER_PROBE_VERSION;
+            ps->synced = _this->enabled && st.active(500);
+            ps->framesOk = ok;
+            ps->framesBad = bad;
+            float c = (ok + bad) ? (float)ok / (float)(ok + bad) : 0.0f;
+            if (ok < 3) { c *= (float)ok / 3.0f; }
+            ps->confidence = c;
+            ps->mode[0] = 0;
+            std::lock_guard lck(_this->lsfMtx);
+            if (_this->probeLsf.valid) {
+                snprintf(ps->detail, sizeof(ps->detail), "%s > %s CAN %d %s%s", _this->probeLsf.src.c_str(), _this->probeLsf.dst.c_str(),
+                         _this->probeLsf.channelAccessNum, M17DataTypesTxt[_this->probeLsf.dataType & 3],
+                         (_this->probeLsf.encryptionType != M17_ENCRYPTION_NONE) ? " encrypted" : "");
+            }
+            else {
+                ps->detail[0] = 0;
+            }
+        }
+        else if (code == DECODER_PROBE_CMD_RESET_STATUS) {
+            st.reset();
+            std::lock_guard lck(_this->lsfMtx);
+            _this->probeLsf.valid = false;
+        }
+        // DECODER_PROBE_CMD_SET_MODE: no modes, ignored
     }
 
     std::string name;
@@ -283,6 +333,7 @@ private:
     bool showLines = false;
 
     M17LSF lsf;
+    M17LSF probeLsf; // last valid LSF since RESET_STATUS (guarded by lsfMtx)
     std::mutex lsfMtx;
     std::chrono::time_point<std::chrono::high_resolution_clock> lastUpdated;
 };

@@ -18,14 +18,15 @@
 #include <decoder_probe.h>
 #include "aprs_dsp.h"
 #include "aprs_parser.h"
+#include "ax25.h"
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
 SDRPP_MOD_INFO{
     /* Name:            */ "aprs_decoder",
-    /* Description:     */ "APRS / AX.25 AFSK1200 decoder",
+    /* Description:     */ "Packet radio / APRS (AX.25) decoder: AFSK1200, 9600 G3RUH, HF 300",
     /* Author:          */ "CR34L",
-    /* Version:         */ 0, 1, 0,
+    /* Version:         */ 0, 2, 0,
     /* Max instances    */ -1
 };
 
@@ -34,6 +35,19 @@ ConfigManager config;
 #define APRS_SAMPLERATE     48000.0
 #define APRS_BANDWIDTH      12500.0
 #define APRS_MAX_PACKETS    500
+
+// Receiver modes as shown in the menu (index = aprs::RxMode)
+static const char* APRS_MODE_TXT = "Auto (1200 + 9600)\0" "1200 Bd AFSK\0" "9600 Bd G3RUH\0" "300 Bd HF\0";
+static const char* APRS_MODE_KEYS[] = { "auto", "1200", "9600", "300" };
+
+// VFO bandwidth per mode: 9600 Bd G3RUH needs a 25 kHz channel, HF 300 Bd only the two tones (+/-100 Hz)
+static double aprsModeBandwidth(int m) {
+    switch (m) {
+    case aprs::RX_MODE_1200: return APRS_BANDWIDTH;
+    case aprs::RX_MODE_300: return 1000.0;
+    default: return 25000.0;
+    }
+}
 
 class APRSDecoderModule : public ModuleManager::Instance {
 public:
@@ -49,12 +63,20 @@ public:
         config.acquire();
         if (!config.conf.contains(name)) { config.conf[name] = json::object(); }
         if (config.conf[name].contains("log")) { logEnabled = config.conf[name]["log"]; }
+        if (config.conf[name].contains("mode")) {
+            std::string m = config.conf[name]["mode"];
+            for (int i = 0; i < 4; i++) {
+                if (m == APRS_MODE_KEYS[i]) { mode = i; }
+            }
+        }
         config.release(true);
 
-        rx.onPacket = [this](const std::vector<uint8_t>& f) { packetHandler(f); };
+        rx.setMode(mode);
+        rx.onPacket = [this](const std::vector<uint8_t>& f, int baud) { packetHandler(f, baud); };
 
-        vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, APRS_BANDWIDTH, APRS_SAMPLERATE, APRS_BANDWIDTH, APRS_BANDWIDTH, true);
-        vfo->setSnapInterval(500);
+        double bw = aprsModeBandwidth(mode);
+        vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, 0, bw, APRS_SAMPLERATE, bw, bw, true);
+        vfo->setSnapInterval(mode == aprs::RX_MODE_300 ? 10 : 500);
         sink.init(vfo->output, sinkHandler, this);
         sink.start();
 
@@ -80,8 +102,9 @@ public:
     void enable() {
         if (enabled) { return; }
         double bw = gui::waterfall.getBandwidth();
-        vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, std::clamp<double>(0, -bw / 2.0, bw / 2.0), APRS_BANDWIDTH, APRS_SAMPLERATE, APRS_BANDWIDTH, APRS_BANDWIDTH, true);
-        vfo->setSnapInterval(500);
+        double vbw = aprsModeBandwidth(mode);
+        vfo = sigpath::vfoManager.createVFO(name, ImGui::WaterfallVFO::REF_CENTER, std::clamp<double>(0, -bw / 2.0, bw / 2.0), vbw, APRS_SAMPLERATE, vbw, vbw, true);
+        vfo->setSnapInterval(mode == aprs::RX_MODE_300 ? 10 : 500);
         sink.setInput(vfo->output);
         sink.start();
         enabled = true;
@@ -105,6 +128,13 @@ private:
         aprs::Packet pkt;
     };
 
+    // Every valid AX.25 frame (Packet tab)
+    struct FrameEntry {
+        std::string time;
+        int baud = 0;
+        std::string src, via, type, pid, text;
+    };
+
     struct Station {
         std::string call;
         bool hasPos = false;
@@ -125,24 +155,72 @@ private:
         _this->crcErrors = _this->rx.crcErrors();
     }
 
-    void packetHandler(const std::vector<uint8_t>& frame) {
-        PacketEntry e;
-        if (!aprs::parseAx25(frame.data(), (int)frame.size(), e.pkt)) { return; }
+    void setMode(int m) {
+        if (m < 0 || m > aprs::RX_MODE_300) { return; }
+        mode = m;
+        rx.setMode(m);
+        if (enabled && vfo) {
+            double bw = aprsModeBandwidth(m);
+            vfo->setBandwidthLimits(bw, bw, true);
+            vfo->setBandwidth(bw);
+            vfo->setSnapInterval(m == aprs::RX_MODE_300 ? 10 : 500);
+        }
+        config.acquire();
+        config.conf[name]["mode"] = APRS_MODE_KEYS[m];
+        config.release(true);
+    }
+
+    void packetHandler(const std::vector<uint8_t>& frame, int baud) {
+        ax25::Frame fr;
+        if (!ax25::parse(frame.data(), (int)frame.size(), fr)) { return; }
 
         time_t now = time(NULL);
         tm ltm;
         localtime_r(&now, &ltm);
         char tbuf[32];
         strftime(tbuf, sizeof(tbuf), "%H:%M:%S", &ltm);
-        e.time = tbuf;
 
         {
             std::lock_guard<std::mutex> lck(probeMtx);
-            probeStations.insert(e.pkt.src);
-            probeLastCall = e.pkt.src;
+            probeStations.insert(fr.src);
+            probeLastCall = fr.src;
+            probeLastBaud = baud;
         }
 
+        FrameEntry fe;
+        fe.time = tbuf;
+        fe.baud = baud;
+        fe.src = fr.src;
+        fe.via = fr.via();
+        fe.type = fr.typeString();
+        fe.pid = ax25::pidName(fr.pid);
+        fe.text = ax25::escapeText(fr.info, 400);
+
         std::lock_guard<std::mutex> lck(mtx);
+        frames.push_front(fe);
+        while (frames.size() > APRS_MAX_PACKETS) { frames.pop_back(); }
+
+        if (!fr.isAprs()) {
+            // Non-APRS AX.25 frame (connected mode, NET/ROM, other PIDs): Packet tab and log only
+            if (logEnabled) {
+                if (!logFile.is_open()) { logFile.open(logPath, std::ios::app); }
+                if (logFile.is_open()) {
+                    char dbuf[32];
+                    strftime(dbuf, sizeof(dbuf), "%Y-%m-%d %H:%M:%S", &ltm);
+                    logFile << dbuf << " " << fe.src << ">" << fe.via << " [" << baud << " Bd " << fe.type;
+                    if (!fe.pid.empty()) { logFile << " PID " << fe.pid; }
+                    logFile << "]";
+                    if (!fr.info.empty()) { logFile << ":" << ax25::escapeText(fr.info); }
+                    logFile << "\n";
+                    logFile.flush();
+                }
+            }
+            return;
+        }
+
+        PacketEntry e;
+        if (!aprs::parseAx25(frame.data(), (int)frame.size(), e.pkt)) { return; }
+        e.time = tbuf;
 
         // Station list: objects and items are keyed by their name
         std::string key = e.pkt.name.empty() ? e.pkt.src : e.pkt.name;
@@ -179,23 +257,26 @@ private:
         if (code == DECODER_PROBE_CMD_GET_INFO && out) {
             DecoderProbeInfo* info = (DecoderProbeInfo*)out;
             info->version = DECODER_PROBE_VERSION;
-            info->system = "APRS / AX.25";
-            info->modulations = "AFSK1200";
-            info->symbolRate = 1200;
-            info->bandwidth = APRS_BANDWIDTH;
-            info->bands = "144.39, 144.80 MHz";
+            int m = _this->mode;
+            info->system = "Packet radio / APRS (AX.25)";
+            info->modulations = "AFSK1200,2FSK";
+            info->symbolRate = (m == aprs::RX_MODE_9600) ? 9600 : (m == aprs::RX_MODE_300) ? 300 : 1200;
+            info->bandwidth = aprsModeBandwidth(m);
+            info->bands = "144.39, 144.80 MHz (APRS), 2 m / 70 cm packet, HF 300 Bd";
             info->settleMs = 15000;
-            info->modes = "";
+            info->modes = "1200,9600";
         }
         else if (code == DECODER_PROBE_CMD_GET_STATUS && out) {
             DecoderProbeStatus* ps = (DecoderProbeStatus*)out;
             const uint32_t ok = _this->probeOk, bad = _this->probeBad;
             size_t stations;
             std::string last;
+            int baud;
             {
                 std::lock_guard<std::mutex> lck(_this->probeMtx);
                 stations = _this->probeStations.size();
                 last = _this->probeLastCall;
+                baud = _this->probeLastBaud;
             }
             ps->version = DECODER_PROBE_VERSION;
             ps->synced = ok > 0;
@@ -203,8 +284,11 @@ private:
             ps->confidence = ok >= 2 ? 1.0f : ok == 1 ? 0.8f : (bad > 0 ? 0.1f : 0.0f);
             ps->framesOk = ok;
             ps->framesBad = bad;
-            ps->mode[0] = 0;
-            if (stations > 0) { snprintf(ps->detail, sizeof(ps->detail), "%d stations, last %s", (int)stations, last.c_str()); }
+            if (baud > 0) { snprintf(ps->mode, sizeof(ps->mode), "%d", baud); }
+            else { ps->mode[0] = 0; }
+            if (stations > 0) {
+                snprintf(ps->detail, sizeof(ps->detail), "AX.25 %d Bd, %d station%s, last %s", baud, (int)stations, stations == 1 ? "" : "s", last.c_str());
+            }
             else { ps->detail[0] = 0; }
         }
         else if (code == DECODER_PROBE_CMD_RESET_STATUS) {
@@ -213,8 +297,17 @@ private:
             std::lock_guard<std::mutex> lck(_this->probeMtx);
             _this->probeStations.clear();
             _this->probeLastCall.clear();
+            _this->probeLastBaud = 0;
         }
-        // DECODER_PROBE_CMD_SET_MODE: no modes, ignored
+        else if (code == DECODER_PROBE_CMD_SET_MODE && in) {
+            std::string m = (const char*)in;
+            int nm = -1;
+            if (m.empty() || m == "Auto" || m == "auto") { nm = aprs::RX_MODE_AUTO; }
+            else if (m == "1200") { nm = aprs::RX_MODE_1200; }
+            else if (m == "9600") { nm = aprs::RX_MODE_9600; }
+            else if (m == "300") { nm = aprs::RX_MODE_300; }
+            if (nm >= 0 && nm != _this->mode) { _this->setMode(nm); }
+        }
     }
 
     static std::string ageString(time_t t, time_t now) {
@@ -242,9 +335,20 @@ private:
             tuner::tune(tuner::TUNER_MODE_NORMAL, _this->name, 144.390e6);
         }
 
+        ImGui::LeftLabel("Mode");
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        int m = _this->mode;
+        if (ImGui::Combo(CONCAT("##aprs_mode_", _this->name), &m, APRS_MODE_TXT)) { _this->setMode(m); }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Auto: AFSK1200 and 9600 Bd G3RUH in parallel (25 kHz VFO)\n"
+                              "300 Bd HF: centre the VFO between the 1600/1800 Hz tones (USB dial + 1700 Hz)");
+        }
+
         uint64_t ok = _this->framesOk;
         uint64_t bad = _this->crcErrors;
-        ImGui::Text("Packets: %llu  CRC OK: %llu", (unsigned long long)(ok + bad), (unsigned long long)ok);
+        int lb = _this->rx.lastBaud();
+        if (lb > 0) { ImGui::Text("Packets: %llu  CRC OK: %llu  (last %d Bd)", (unsigned long long)(ok + bad), (unsigned long long)ok, lb); }
+        else { ImGui::Text("Packets: %llu  CRC OK: %llu", (unsigned long long)(ok + bad), (unsigned long long)ok); }
 
         if (ImGui::Checkbox(CONCAT("Log to file##aprs_log_", _this->name), &_this->logEnabled)) {
             {
@@ -260,6 +364,7 @@ private:
         if (ImGui::Button(CONCAT("Clear##aprs_clear_", _this->name), ImVec2(ImGui::GetContentRegionAvail().x, 0))) {
             std::lock_guard<std::mutex> lck(_this->mtx);
             _this->packets.clear();
+            _this->frames.clear();
             _this->stations.clear();
             _this->framesOk = 0;
             _this->crcErrors = 0;
@@ -270,68 +375,111 @@ private:
             std::lock_guard<std::mutex> lck(_this->mtx);
             time_t now = time(NULL);
 
-            ImGui::TextUnformatted("Recent packets");
             ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit;
-            if (ImGui::BeginTable(CONCAT("##aprs_packets_", _this->name), 5, flags, ImVec2(0, 220))) {
-                ImGui::TableSetupScrollFreeze(0, 1);
-                ImGui::TableSetupColumn("Time");
-                ImGui::TableSetupColumn("From");
-                ImGui::TableSetupColumn("To / Path");
-                ImGui::TableSetupColumn("Type");
-                ImGui::TableSetupColumn("Summary");
-                ImGui::TableHeadersRow();
-                for (auto& e : _this->packets) {
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted(e.time.c_str());
-                    ImGui::TableSetColumnIndex(1);
-                    ImGui::TextUnformatted(e.pkt.src.c_str());
-                    ImGui::TableSetColumnIndex(2);
-                    std::string path = e.pkt.pathString();
-                    ImGui::TextUnformatted(path.c_str());
-                    ImGui::TableSetColumnIndex(3);
-                    ImGui::TextUnformatted(e.pkt.type.c_str());
-                    ImGui::TableSetColumnIndex(4);
-                    ImGui::TextUnformatted(e.pkt.summary.c_str());
-                    if (ImGui::IsItemHovered()) {
-                        std::string raw = e.pkt.src + ">" + path + ":" + aprs::detail::printable(e.pkt.info);
-                        ImGui::SetTooltip("%s", raw.c_str());
+            if (!ImGui::BeginTabBar(CONCAT("##aprs_tabs_", _this->name))) {
+                if (!_this->enabled) { style::endDisabled(); }
+                return;
+            }
+            if (ImGui::BeginTabItem(CONCAT("APRS##aprs_tab_aprs_", _this->name))) {
+                ImGui::TextUnformatted("Recent APRS packets");
+                if (ImGui::BeginTable(CONCAT("##aprs_packets_", _this->name), 5, flags, ImVec2(0, 220))) {
+                    ImGui::TableSetupScrollFreeze(0, 1);
+                    ImGui::TableSetupColumn("Time");
+                    ImGui::TableSetupColumn("From");
+                    ImGui::TableSetupColumn("To / Path");
+                    ImGui::TableSetupColumn("Type");
+                    ImGui::TableSetupColumn("Summary");
+                    ImGui::TableHeadersRow();
+                    for (auto& e : _this->packets) {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::TextUnformatted(e.time.c_str());
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::TextUnformatted(e.pkt.src.c_str());
+                        ImGui::TableSetColumnIndex(2);
+                        std::string path = e.pkt.pathString();
+                        ImGui::TextUnformatted(path.c_str());
+                        ImGui::TableSetColumnIndex(3);
+                        ImGui::TextUnformatted(e.pkt.type.c_str());
+                        ImGui::TableSetColumnIndex(4);
+                        ImGui::TextUnformatted(e.pkt.summary.c_str());
+                        if (ImGui::IsItemHovered()) {
+                            std::string raw = e.pkt.src + ">" + path + ":" + aprs::detail::printable(e.pkt.info);
+                            ImGui::SetTooltip("%s", raw.c_str());
+                        }
                     }
+                    ImGui::EndTable();
                 }
-                ImGui::EndTable();
+
+                ImGui::Text("Stations (%d)", (int)_this->stations.size());
+                if (ImGui::BeginTable(CONCAT("##aprs_stations_", _this->name), 6, flags, ImVec2(0, 200))) {
+                    ImGui::TableSetupScrollFreeze(0, 1);
+                    ImGui::TableSetupColumn("Callsign");
+                    ImGui::TableSetupColumn("Lat");
+                    ImGui::TableSetupColumn("Lon");
+                    ImGui::TableSetupColumn("Count");
+                    ImGui::TableSetupColumn("Age");
+                    ImGui::TableSetupColumn("Comment");
+                    ImGui::TableHeadersRow();
+                    // Most recently heard first
+                    std::vector<const Station*> list;
+                    for (auto& [k, st] : _this->stations) { list.push_back(&st); }
+                    std::sort(list.begin(), list.end(), [](const Station* a, const Station* b) { return a->lastHeard > b->lastHeard; });
+                    for (auto st : list) {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::TextUnformatted(st->call.c_str());
+                        ImGui::TableSetColumnIndex(1);
+                        if (st->hasPos) { ImGui::Text("%.4f", st->lat); }
+                        ImGui::TableSetColumnIndex(2);
+                        if (st->hasPos) { ImGui::Text("%.4f", st->lon); }
+                        ImGui::TableSetColumnIndex(3);
+                        ImGui::Text("%d", st->count);
+                        ImGui::TableSetColumnIndex(4);
+                        ImGui::TextUnformatted(ageString(st->lastHeard, now).c_str());
+                        ImGui::TableSetColumnIndex(5);
+                        ImGui::TextUnformatted(st->comment.c_str());
+                    }
+                    ImGui::EndTable();
+                }
+                ImGui::EndTabItem();
             }
 
-            ImGui::Text("Stations (%d)", (int)_this->stations.size());
-            if (ImGui::BeginTable(CONCAT("##aprs_stations_", _this->name), 6, flags, ImVec2(0, 200))) {
-                ImGui::TableSetupScrollFreeze(0, 1);
-                ImGui::TableSetupColumn("Callsign");
-                ImGui::TableSetupColumn("Lat");
-                ImGui::TableSetupColumn("Lon");
-                ImGui::TableSetupColumn("Count");
-                ImGui::TableSetupColumn("Age");
-                ImGui::TableSetupColumn("Comment");
-                ImGui::TableHeadersRow();
-                // Most recently heard first
-                std::vector<const Station*> list;
-                for (auto& [k, st] : _this->stations) { list.push_back(&st); }
-                std::sort(list.begin(), list.end(), [](const Station* a, const Station* b) { return a->lastHeard > b->lastHeard; });
-                for (auto st : list) {
-                    ImGui::TableNextRow();
-                    ImGui::TableSetColumnIndex(0);
-                    ImGui::TextUnformatted(st->call.c_str());
-                    ImGui::TableSetColumnIndex(1);
-                    if (st->hasPos) { ImGui::Text("%.4f", st->lat); }
-                    ImGui::TableSetColumnIndex(2);
-                    if (st->hasPos) { ImGui::Text("%.4f", st->lon); }
-                    ImGui::TableSetColumnIndex(3);
-                    ImGui::Text("%d", st->count);
-                    ImGui::TableSetColumnIndex(4);
-                    ImGui::TextUnformatted(ageString(st->lastHeard, now).c_str());
-                    ImGui::TableSetColumnIndex(5);
-                    ImGui::TextUnformatted(st->comment.c_str());
+            if (ImGui::BeginTabItem(CONCAT("Packet##aprs_tab_pkt_", _this->name))) {
+                ImGui::Text("All AX.25 frames (%d)", (int)_this->frames.size());
+                if (ImGui::BeginTable(CONCAT("##aprs_frames_", _this->name), 7, flags, ImVec2(0, 420))) {
+                    ImGui::TableSetupScrollFreeze(0, 1);
+                    ImGui::TableSetupColumn("Time");
+                    ImGui::TableSetupColumn("Bd");
+                    ImGui::TableSetupColumn("From");
+                    ImGui::TableSetupColumn("To / Via");
+                    ImGui::TableSetupColumn("Type");
+                    ImGui::TableSetupColumn("PID");
+                    ImGui::TableSetupColumn("Text");
+                    ImGui::TableHeadersRow();
+                    for (auto& f : _this->frames) {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::TextUnformatted(f.time.c_str());
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::Text("%d", f.baud);
+                        ImGui::TableSetColumnIndex(2);
+                        ImGui::TextUnformatted(f.src.c_str());
+                        ImGui::TableSetColumnIndex(3);
+                        ImGui::TextUnformatted(f.via.c_str());
+                        ImGui::TableSetColumnIndex(4);
+                        ImGui::TextUnformatted(f.type.c_str());
+                        ImGui::TableSetColumnIndex(5);
+                        ImGui::TextUnformatted(f.pid.c_str());
+                        ImGui::TableSetColumnIndex(6);
+                        ImGui::TextUnformatted(f.text.c_str());
+                        if (ImGui::IsItemHovered() && !f.text.empty()) { ImGui::SetTooltip("%s", f.text.c_str()); }
+                    }
+                    ImGui::EndTable();
                 }
-                ImGui::EndTable();
+                ImGui::EndTabItem();
             }
+            ImGui::EndTabBar();
         }
 
         if (!_this->enabled) { style::endDisabled(); }
@@ -339,6 +487,7 @@ private:
 
     std::string name;
     bool enabled = true;
+    std::atomic<int> mode{ aprs::RX_MODE_AUTO };
 
     VFOManager::VFO* vfo = NULL;
     dsp::sink::Handler<dsp::complex_t> sink;
@@ -353,9 +502,11 @@ private:
     std::mutex probeMtx; // guards probeStations, probeLastCall
     std::set<std::string> probeStations;
     std::string probeLastCall;
+    int probeLastBaud = 0;
 
     std::mutex mtx;
     std::deque<PacketEntry> packets;
+    std::deque<FrameEntry> frames;
     std::map<std::string, Station> stations;
 
     bool logEnabled = false;

@@ -4,6 +4,7 @@
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <signal_path/signal_path.h>
+#include <gui/menus/source.h>
 #include <config.h>
 #include <dsp/chain.h>
 #include <dsp/noise_reduction/noise_blanker.h>
@@ -312,11 +313,10 @@ private:
         // Everything rarely touched lives in a collapsible "Advanced" section (state persisted)
         // receiver gain (tuner AGC, gain, RTL AGC) of the selected source, so it is at
         // hand where you listen; the source menu has the same settings
-        if (sigpath::sourceManager.hasSelectedGainControls()) {
-            ImGui::Spacing();
-            ImGui::TextDisabled("Receiver (%s)", sigpath::sourceManager.getSelectedName().c_str());
-            sigpath::sourceManager.showSelectedGainControls();
-        }
+        ImGui::Spacing();
+        ImGui::TextDisabled("Receiver (%s)", sigpath::sourceManager.getSelectedName().c_str());
+        sourcemenu::drawUpconverter();
+        if (sigpath::sourceManager.hasSelectedGainControls()) { sigpath::sourceManager.showSelectedGainControls(); }
 
         ImGui::Spacing();
         ImGui::SetNextItemOpen(_this->advancedOpen, ImGuiCond_Always);

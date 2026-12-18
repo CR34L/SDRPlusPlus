@@ -2,6 +2,7 @@
 #include <dsp/processor.h>
 #include <utils/flog.h>
 #include <fftw3.h>
+#include <atomic>
 #include "dab_phase_sym.h"
 
 namespace dab {
@@ -182,7 +183,7 @@ namespace dab {
             lv_32fc_t phase = lv_cmake(1.0f, 0.0f);
             lv_32fc_t phaseDelta = lv_cmake(cos(offset), sin(offset));
 #if VOLK_VERSION >= 030100
-            volk_32fc_s32fc_x2_rotator2_32fc((lv_32fc_t*)_in->readBuf, (lv_32fc_t*)_in->readBuf, phaseDelta, &phase, count);
+            volk_32fc_s32fc_x2_rotator2_32fc((lv_32fc_t*)_in->readBuf, (lv_32fc_t*)_in->readBuf, &phaseDelta, &phase, count);
 #else
             volk_32fc_s32fc_x2_rotator_32fc((lv_32fc_t*)_in->readBuf, (lv_32fc_t*)_in->readBuf, phaseDelta, &phase, count);
 #endif
@@ -217,7 +218,7 @@ namespace dab {
                 fftwf_execute(plan);
                 volk_32fc_magnitude_32f(amps, (lv_32fc_t*)corrOut, 2048);
                 int outCount = 0;
-                dsp::complex_t pi4 = { cos(3.1415926535*0.25), sin(3.1415926535*0.25) };
+                dsp::complex_t pi4 = { (float)cos(3.1415926535*0.25), (float)sin(3.1415926535*0.25) };
                 for (int i = -767; i < 768; i++) {
                     if (!i) { continue; }
                     int cid0 = ((i-1) >= 0) ? (i-1) : 2048+(i-1);
@@ -239,6 +240,17 @@ namespace dab {
                 uint32_t peakId;
                 volk_32f_index_max_32u(&peakId, amps, 2048);
 
+                // CR34L: phase reference quality for the decoder probe. With a real DAB
+                // phase reference symbol the product with the conjugated reference is a
+                // nearly pure tone, so its FFT has one dominant bin.
+                {
+                    float sum = 0.0f;
+                    volk_32f_accumulator_s32f(&sum, amps, 2048);
+                    float ratio = (sum > 0.0f) ? amps[peakId] / (sum / 2048.0f) : 0.0f;
+                    lastPrsRatio = ratio;
+                    if (ratio >= PRS_RATIO_OK) { prsOk++; } else { prsBad++; }
+                }
+
                 // Obtain the value of the bins next to the peak
                 float peakL = amps[(peakId + 2047) % 2048];
                 float peakR = amps[(peakId + 1) % 2048];
@@ -251,7 +263,7 @@ namespace dab {
 
                 // Run control loop
                 offset -= 0.1f*off;
-                flog::debug("Offset: {} Hz, Error: {} Hz, Avg Level: {}", offset * (0.5f/3.1415926535f)*2.048e6, off * (0.5f/3.1415926535f)*2.048e6, avgLvl);
+                offsetHz = offset * (0.5f/3.1415926535f)*2.048e6;
             }
 
             // Increment the symbol counter
@@ -262,6 +274,13 @@ namespace dab {
             return count;
         }
 
+        // CR34L probe counters (read from any thread)
+        static constexpr float PRS_RATIO_OK = 15.0f; // peak/mean of the PRS correlation spectrum
+        std::atomic<uint32_t> prsOk{ 0 };
+        std::atomic<uint32_t> prsBad{ 0 };
+        std::atomic<float> lastPrsRatio{ 0.0f };
+        std::atomic<float> offsetHz{ 0.0f };
+
     protected:
         fftwf_plan plan;
 
@@ -270,7 +289,7 @@ namespace dab {
         dsp::complex_t* corrIn;
         dsp::complex_t* corrOut;
 
-        int sym;
+        int sym = 0;
         float offset = 0.0f;
 
         float avgLvl = 0.0f;

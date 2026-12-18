@@ -15,7 +15,7 @@ namespace mobilinkd {
 
     namespace Golay24 {
 
-        int popcount(uint32_t n) {
+        inline int popcount(uint32_t n) {
             int count = 0;
             for (int i = 0; i < 32; i++) {
                 count += ((n >> i) & 1);
@@ -94,7 +94,7 @@ namespace mobilinkd {
  *
  * @return the 11-bit syndrome of the codeword in bits [22:12].
  */
-        uint32_t syndrome(uint32_t codeword) {
+        inline uint32_t syndrome(uint32_t codeword) {
             codeword &= 0xffffffl;
             for (size_t i = 0; i != 12; ++i) {
                 if (codeword & 1)
@@ -104,7 +104,7 @@ namespace mobilinkd {
             return (codeword << 12);
         }
 
-        bool parity(uint32_t codeword) {
+        inline bool parity(uint32_t codeword) {
             return popcount(codeword) & 1;
         }
 
@@ -112,13 +112,13 @@ namespace mobilinkd {
             return SyndromeMapEntry{ uint32_t(val >> 16), uint16_t(val & 0xFFFF) };
         }
 
-        uint64_t makeSME(uint64_t syndrome, uint32_t bits) {
+        inline uint64_t makeSME(uint64_t syndrome, uint32_t bits) {
             return (syndrome << 24) | (bits & 0xFFFFFF);
         }
 
         constexpr size_t LUT_SIZE = 2048;
 
-        std::array<SyndromeMapEntry, LUT_SIZE> make_lut() {
+        inline std::array<SyndromeMapEntry, LUT_SIZE> make_lut() {
             constexpr size_t VECLEN = 23;
             detail::array<uint64_t, LUT_SIZE> result{};
 
@@ -163,7 +163,7 @@ namespace mobilinkd {
  *
  * @return checkbits(11)|data(12).
  */
-        uint32_t encode23(uint16_t data) {
+        inline uint32_t encode23(uint16_t data) {
             // data &= 0xfff;
             uint32_t codeword = data;
             for (size_t i = 0; i != 12; ++i) {
@@ -174,19 +174,19 @@ namespace mobilinkd {
             return codeword | (data << 11);
         }
 
-        uint32_t encode24(uint16_t data) {
+        inline uint32_t encode24(uint16_t data) {
             auto codeword = encode23(data);
             return ((codeword << 1) | parity(codeword));
         }
 
-        bool decode(uint32_t input, uint32_t& output) {
+        inline bool decode(uint32_t input, uint32_t& output) {
             auto syndrm = syndrome(input >> 1);
             auto it = std::lower_bound(LUT.begin(), LUT.end(), syndrm,
                                        [](const SyndromeMapEntry& sme, uint32_t val) {
                                            return (sme.a >> 8) < val;
                                        });
 
-            if ((it->a >> 8) == syndrm) {
+            if (it != LUT.end() && (it->a >> 8) == syndrm) {
                 // Build the correction from the compressed entry.
                 auto correction = ((((it->a & 0xFF) << 16) | it->b) << 1);
                 // Apply the correction to the input.
