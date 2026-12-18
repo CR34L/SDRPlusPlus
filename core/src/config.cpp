@@ -37,7 +37,10 @@ void ConfigManager::load(json def, bool lock) {
         file.close();
     }
     catch (const std::exception& e) {
-        flog::error("Config file '{}' is corrupted, resetting it: {}", path, e.what());
+        // Keep the broken file for inspection/recovery instead of silently losing it
+        std::error_code ec;
+        std::filesystem::copy_file(path, path + ".corrupt", std::filesystem::copy_options::overwrite_existing, ec);
+        flog::error("Config file '{}' is corrupted, resetting it (old copy: {}.corrupt): {}", path, path, e.what());
         conf = def;
         save(false);
     }
@@ -46,9 +49,22 @@ void ConfigManager::load(json def, bool lock) {
 
 void ConfigManager::save(bool lock) {
     if (lock) { mtx.lock(); }
-    std::ofstream file(path.c_str());
-    file << conf.dump(4);
-    file.close();
+    // Write to a temp file and rename it over the config: a crash mid-write
+    // must never leave a truncated (empty) config behind.
+    std::string tmp = path + ".tmp";
+    bool ok = false;
+    {
+        std::ofstream file(tmp.c_str(), std::ios::trunc);
+        file << conf.dump(4);
+        file.flush();
+        ok = file.good();
+    }
+    std::error_code ec;
+    if (ok) { std::filesystem::rename(tmp, path, ec); }
+    if (!ok || ec) {
+        flog::error("Could not save config file '{}': {}", path, ec ? ec.message() : "write failed");
+        std::filesystem::remove(tmp, ec);
+    }
     if (lock) { mtx.unlock(); }
 }
 

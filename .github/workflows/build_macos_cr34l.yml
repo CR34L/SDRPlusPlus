@@ -1,0 +1,102 @@
+name: macOS builds (CR34L)
+
+# Builds this fork for Apple Silicon and Intel Macs, macOS 13 Ventura and later.
+# The libraries come from macos/build_deps.sh (built for macOS 13, cached), not from
+# Homebrew: Homebrew bottles need the runner's macOS, and Homebrew 7 dropped Intel.
+
+on:
+    push:
+        branches: ['**']
+        paths-ignore: ['**.md', 'wiki/**', 'readme_images/**']
+    workflow_dispatch:
+
+env:
+    MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+jobs:
+    build:
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - { runner: macos-15, arch: arm64, name: silicon }
+                    - { runner: macos-15-intel, arch: x86_64, name: intel }
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 150
+
+        steps:
+        - uses: actions/checkout@v4
+
+        - name: Build tools
+          run: |
+              command -v cmake && command -v pkg-config || brew install cmake pkgconf
+              echo "DEPS=$HOME/sdrpp-deps" >> $GITHUB_ENV
+
+        - name: Cache libraries
+          id: cache
+          uses: actions/cache@v4
+          with:
+              path: ~/sdrpp-deps
+              key: deps-${{ matrix.arch }}-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('macos/build_deps.sh') }}
+
+        - name: Build libraries
+          if: steps.cache.outputs.cache-hit != 'true'
+          run: bash macos/build_deps.sh "$DEPS"
+
+        - name: TETRA speech codec (ETSI, not redistributable, fetched from etsi.org)
+          run: |
+              # the script checks the download with md5sum, which macOS lacks
+              mkdir -p "$HOME/bin" && printf '#!/bin/sh\nexec md5 -r "$@"\n' > "$HOME/bin/md5sum" && chmod +x "$HOME/bin/md5sum"
+              export PATH="$HOME/bin:$PATH"
+              cd decoder_modules/tetra_demodulator/src/decoder/etsi_codec-patches && sh download_and_patch.sh > /dev/null
+              test -f ../codec/c-code/channel.h
+
+        - name: Configure
+          run: |
+              export PKG_CONFIG_PATH="$DEPS/lib/pkgconfig" PKG_CONFIG_LIBDIR="$DEPS/lib/pkgconfig"
+              cmake -S . -B build \
+                  -DCMAKE_BUILD_TYPE=Release \
+                  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+                  -DCMAKE_OSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET \
+                  -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} \
+                  -DCMAKE_PREFIX_PATH="$DEPS" \
+                  -DCMAKE_FIND_FRAMEWORK=LAST \
+                  -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" \
+                  -DUSE_BUNDLE_DEFAULTS=ON \
+                  -DOPT_BUILD_AUDIO_SINK=OFF -DOPT_BUILD_PORTAUDIO_SINK=ON -DOPT_BUILD_NEW_PORTAUDIO_SINK=ON \
+                  -DOPT_BUILD_AIRSPY_SOURCE=OFF -DOPT_BUILD_AIRSPYHF_SOURCE=OFF \
+                  -DOPT_BUILD_BLADERF_SOURCE=OFF -DOPT_BUILD_HACKRF_SOURCE=OFF \
+                  -DOPT_BUILD_LIMESDR_SOURCE=OFF -DOPT_BUILD_PLUTOSDR_SOURCE=OFF \
+                  -DOPT_BUILD_SOAPY_SOURCE=OFF -DOPT_BUILD_AUDIO_SOURCE=OFF \
+                  -DOPT_BUILD_HERMES_SOURCE=OFF -DOPT_BUILD_RFSPACE_SOURCE=OFF -DOPT_BUILD_SPYSERVER_SOURCE=OFF \
+                  -DOPT_BUILD_DIGITAL_VOICE_DECODER=ON -DOPT_BUILD_TETRA_DEMODULATOR=ON
+
+        - name: Build
+          run: cmake --build build -j"$(sysctl -n hw.ncpu)"
+
+        - name: Bundle
+          run: bash make_macos_bundle.sh build ./SDR++.app
+
+        - name: Check bundle
+          run: |
+              A=SDR++.app/Contents
+              echo "plugins: $(ls $A/Plugins | wc -l)"
+              bad=0
+              for f in $A/MacOS/sdrpp $A/Frameworks/*.dylib $A/Plugins/*.dylib; do
+                  [ "$(lipo -archs "$f")" = "${{ matrix.arch }}" ] || { echo "wrong arch: $f $(lipo -archs "$f")"; bad=1; }
+                  m=$(otool -l "$f" | awk '/minos/{print $2; exit}')
+                  [ "$(printf '%s\n%s\n' "$m" "$MACOSX_DEPLOYMENT_TARGET" | sort -V | tail -1)" = "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "minos $m: $f"; bad=1; }
+                  # every non-system library must come from the bundle
+                  out=$(otool -L "$f" | tail -n +2 | awk '{print $1}' | grep -vE '^(@rpath|@loader_path|@executable_path|/usr/lib|/System)' | grep -vF "$(otool -D "$f" | tail -1)" || true)
+                  [ -z "$out" ] || { echo "outside bundle: $f -> $out"; bad=1; }
+              done
+              codesign --verify --deep --strict SDR++.app
+              exit $bad
+
+        - name: Archive
+          run: ditto -c -k --keepParent SDR++.app sdrpp_macos_${{ matrix.name }}.zip
+
+        - uses: actions/upload-artifact@v4
+          with:
+              name: sdrpp_macos_${{ matrix.name }}
+              path: sdrpp_macos_${{ matrix.name }}.zip

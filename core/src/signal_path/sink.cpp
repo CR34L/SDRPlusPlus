@@ -5,6 +5,51 @@
 #include <gui/icons.h>
 
 #include <core.h>
+#include <dsp/sink/handler_sink.h>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+
+// CR34L: per-stream level meter. It is an extra output of the stream's splitter and
+// lives in this table (not in SinkManager::Stream) so the Stream layout that modules
+// are compiled against stays unchanged.
+namespace {
+    struct LevelMeter {
+        dsp::stream<dsp::stereo_t> in;
+        dsp::sink::Handler<dsp::stereo_t> sink;
+        std::atomic<float> peak{ 0.0f };
+        std::atomic<int64_t> lastActiveMs{ 0 };
+        int64_t windowStartMs = 0;
+        float windowPeak = 0.0f;
+    };
+    constexpr float ACTIVE_THRESHOLD = 0.003f; // about -50 dBFS
+    constexpr int64_t ACTIVE_HOLD_MS = 300;
+
+    int64_t nowMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    void meterHandler(dsp::stereo_t* data, int count, void* ctx) {
+        LevelMeter* m = (LevelMeter*)ctx;
+        float p = 0.0f;
+        for (int i = 0; i < count; i++) {
+            p = std::max(p, std::max(fabsf(data[i].l), fabsf(data[i].r)));
+        }
+        int64_t now = nowMs();
+        if (now - m->windowStartMs >= 100) {
+            m->peak = std::max(p, m->windowPeak);
+            m->windowPeak = 0.0f;
+            m->windowStartMs = now;
+        }
+        else {
+            m->windowPeak = std::max(m->windowPeak, p);
+        }
+        if (p > ACTIVE_THRESHOLD) { m->lastActiveMs = now; }
+    }
+
+    std::mutex metersMtx;
+    std::map<std::string, LevelMeter*> meters;
+}
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -152,6 +197,15 @@ void SinkManager::registerStream(std::string name, SinkManager::Stream* stream) 
     streams[name] = stream;
     streamNames.push_back(name);
 
+    {
+        std::lock_guard<std::mutex> lck(metersMtx);
+        LevelMeter* m = new LevelMeter();
+        m->sink.init(&m->in, meterHandler, m);
+        stream->splitter.bindStream(&m->in);
+        m->sink.start();
+        meters[name] = m;
+    }
+
     // Load config
     core::configManager.acquire();
     bool available = core::configManager.conf["streams"].contains(name);
@@ -169,6 +223,16 @@ void SinkManager::unregisterStream(std::string name) {
     onStreamUnregister.emit(name);
     SinkManager::Stream* stream = streams[name];
     stream->stop();
+    {
+        std::lock_guard<std::mutex> lck(metersMtx);
+        auto it = meters.find(name);
+        if (it != meters.end()) {
+            stream->splitter.unbindStream(&it->second->in);
+            it->second->sink.stop();
+            delete it->second;
+            meters.erase(it);
+        }
+    }
     delete stream->sink;
     streams.erase(name);
     streamNames.erase(std::remove(streamNames.begin(), streamNames.end(), name), streamNames.end());
@@ -292,12 +356,26 @@ void SinkManager::showVolumeSlider(std::string name, std::string prefix, float w
 
     ImGui::SetNextItemWidth(width - height - sliderOffset);
     ImGui::SetCursorPosY(ypos + ((height - sliderHeight) / 2.0f) + btnBorder);
-    if (ImGui::SliderFloat((prefix + name).c_str(), &stream->guiVolume, 0.0f, 1.0f, "")) {
+    // CR34L: volume stands out: filled up to the value, with the percentage
+    const bool muted = stream->volumeAjust.getMuted();
+    ImGui::PushStyleColor(ImGuiCol_SliderGrab, muted ? ImVec4(0.5f, 0.5f, 0.5f, 1.0f) : ImVec4(0.30f, 0.80f, 1.0f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(0.55f, 0.90f, 1.0f, 1.0f));
+    char vtxt[16];
+    snprintf(vtxt, sizeof(vtxt), muted ? "muted" : "%.0f %%%%", stream->guiVolume * 100.0f);
+    if (ImGui::SliderFloat((prefix + name).c_str(), &stream->guiVolume, 0.0f, 1.0f, vtxt)) {
         stream->setVolume(stream->guiVolume);
         core::configManager.acquire();
         saveStreamConfig(name);
         core::configManager.release(true);
     }
+    ImGui::PopStyleColor(2);
+    {
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const float fx = a.x + (b.x - a.x) * std::clamp(stream->guiVolume, 0.0f, 1.0f);
+        ImGui::GetWindowDrawList()->AddRectFilled(a, ImVec2(fx, b.y), muted ? IM_COL32(120, 120, 120, 50) : IM_COL32(77, 204, 255, 60), ImGui::GetStyle().FrameRounding);
+        ImGui::GetWindowDrawList()->AddRect(a, b, muted ? IM_COL32(120, 120, 120, 150) : IM_COL32(77, 204, 255, 170), ImGui::GetStyle().FrameRounding, 0, 1.5f);
+    }
+    if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Volume / Lautstärke"); }
     if (sameLine) { ImGui::SetCursorPosY(ypos); }
     //ImGui::SetCursorPosY(ypos);
 }
@@ -353,8 +431,31 @@ void SinkManager::showMenu() {
     }
 
     for (auto const& [name, stream] : streams) {
-        ImGui::SetCursorPosX((menuWidth / 2.0f) - (ImGui::CalcTextSize(name.c_str()).x / 2.0f));
-        ImGui::Text("%s", name.c_str());
+        // CR34L: green dot + name while the stream carries audio, level bar below
+        bool active = isStreamActive(name);
+        float level = getStreamLevel(name);
+        float dotR = 4.0f * style::uiScale;
+        float nameW = ImGui::CalcTextSize(name.c_str()).x;
+        ImGui::SetCursorPosX((menuWidth / 2.0f) - (nameW / 2.0f));
+        ImVec2 tp = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(tp.x - dotR * 2.5f, tp.y + ImGui::GetTextLineHeight() * 0.5f), dotR,
+                                                    active ? IM_COL32(60, 220, 90, 255) : IM_COL32(110, 110, 110, 160));
+        if (active) {
+            ImGui::TextColored(ImVec4(0.3f, 0.9f, 0.4f, 1.0f), "%s", name.c_str());
+        }
+        else {
+            ImGui::Text("%s", name.c_str());
+        }
+        {
+            ImVec2 bp = ImGui::GetCursorScreenPos();
+            float h = 3.0f * style::uiScale;
+            float db = (level > 1e-5f) ? 20.0f * log10f(level) : -100.0f;
+            float frac = std::clamp((db + 60.0f) / 60.0f, 0.0f, 1.0f); // -60..0 dBFS
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(bp, ImVec2(bp.x + menuWidth, bp.y + h), IM_COL32(80, 80, 80, 90));
+            if (frac > 0.0f) { dl->AddRectFilled(bp, ImVec2(bp.x + menuWidth * frac, bp.y + h), IM_COL32(60, 220, 90, 220)); }
+            ImGui::Dummy(ImVec2(menuWidth, h));
+        }
 
         ImGui::SetNextItemWidth(menuWidth);
         if (ImGui::Combo(CONCAT("##_sdrpp_sink_select_", name), &stream->providerId, provStr.c_str())) {
@@ -375,6 +476,21 @@ void SinkManager::showMenu() {
         }
         ImGui::Spacing();
     }
+}
+
+float SinkManager::getStreamLevel(std::string name) {
+    std::lock_guard<std::mutex> lck(metersMtx);
+    auto it = meters.find(name);
+    if (it == meters.end()) { return 0.0f; }
+    // decay if the stream stopped delivering samples
+    return (nowMs() - it->second->lastActiveMs > ACTIVE_HOLD_MS) ? 0.0f : it->second->peak.load();
+}
+
+bool SinkManager::isStreamActive(std::string name) {
+    std::lock_guard<std::mutex> lck(metersMtx);
+    auto it = meters.find(name);
+    if (it == meters.end()) { return false; }
+    return nowMs() - it->second->lastActiveMs <= ACTIVE_HOLD_MS;
 }
 
 std::vector<std::string> SinkManager::getStreamNames() {

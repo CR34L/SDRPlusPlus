@@ -124,6 +124,11 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["fastFFT"] = false;
     defConfig["fftHeight"] = 300;
     defConfig["fftRate"] = 20;
+    defConfig["maxFps"] = 0;
+    defConfig["fontScale"] = 1.0;
+    defConfig["jogDial"]["show"] = false;
+    defConfig["jogDial"]["coarse"] = 0;
+    defConfig["jogDial"]["fine"] = 2;
     defConfig["fftSize"] = 65536;
     defConfig["fftWindow"] = 2;
     defConfig["showHints"] = true;
@@ -141,30 +146,35 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["menuElements"] = json::array();
 
     defConfig["menuElements"][0]["name"] = "Source";
-    defConfig["menuElements"][0]["open"] = true;
+    defConfig["menuElements"][0]["open"] = false;
 
     defConfig["menuElements"][1]["name"] = "Radio";
-    defConfig["menuElements"][1]["open"] = true;
+    defConfig["menuElements"][1]["open"] = false;
 
     defConfig["menuElements"][2]["name"] = "Recorder";
-    defConfig["menuElements"][2]["open"] = true;
+    defConfig["menuElements"][2]["open"] = false;
 
     defConfig["menuElements"][3]["name"] = "Sinks";
-    defConfig["menuElements"][3]["open"] = true;
+    defConfig["menuElements"][3]["open"] = false;
 
     defConfig["menuElements"][4]["name"] = "Frequency Manager";
-    defConfig["menuElements"][4]["open"] = true;
+    defConfig["menuElements"][4]["open"] = false;
 
     defConfig["menuElements"][5]["name"] = "VFO Color";
-    defConfig["menuElements"][5]["open"] = true;
+    defConfig["menuElements"][5]["open"] = false;
 
     defConfig["menuElements"][6]["name"] = "Band Plan";
-    defConfig["menuElements"][6]["open"] = true;
+    defConfig["menuElements"][6]["open"] = false;
 
     defConfig["menuElements"][7]["name"] = "Display";
-    defConfig["menuElements"][7]["open"] = true;
+    defConfig["menuElements"][7]["open"] = false;
 
     defConfig["menuWidth"] = 300;
+    defConfig["menuTab"] = 0;
+    defConfig["menuTabOverrides"] = json::object();
+    defConfig["autoLock"] = json::object();          // CR34L: auto tune settings per VFO
+    defConfig["sidePanelWidth"] = 0.0;               // CR34L: 0 = default width
+    defConfig["controlBarIntroduced"] = true;        // CR34L: one-time menu migration done
     defConfig["min"] = -120.0;
 
     // Module instances
@@ -226,12 +236,47 @@ int sdrpp_main(int argc, char* argv[]) {
     // defConfig["moduleInstances"]["Rigctl Client"] = "rigctl_client";
     // TODO: Enable rigctl_client when ready
     defConfig["moduleInstances"]["Scanner"] = "scanner";  // band scanner (this fork)
-    defConfig["moduleInstances"]["Signal Analysis"] = "signal_analysis";  // modulation guess (this fork)
-    defConfig["moduleInstances"]["TETRA Demodulator"] = "tetra_demodulator";  // TETRA decoder (this fork)
-    defConfig["moduleInstances"]["Satellite Imagery"] = "sat_imagery";  // public weather imagery viewer (this fork)
-    defConfig["moduleInstances"]["Satellite Predictor"] = "sat_predict";  // weather-sat pass predictor (this fork)
-    defConfig["moduleInstances"]["APT Decoder"] = "apt_decoder";  // NOAA APT image decoder (this fork)
-    defConfig["moduleInstances"]["Meteor Demodulator"] = "meteor_demodulator";  // Meteor LRPT demod -> .s file (this fork)
+    defConfig["moduleInstances"]["Signal Analysis"]["module"] = "signal_analysis";  // modulation guess (this fork)
+    defConfig["moduleInstances"]["Signal Analysis"]["enabled"] = false;
+    defConfig["moduleInstances"]["TETRA Demodulator"]["module"] = "tetra_demodulator";  // TETRA decoder (this fork)
+    defConfig["moduleInstances"]["TETRA Demodulator"]["enabled"] = false;
+    defConfig["moduleInstances"]["Satellite Imagery"]["module"] = "sat_imagery";  // public weather imagery viewer (this fork)
+    defConfig["moduleInstances"]["Satellite Imagery"]["enabled"] = false;
+    defConfig["moduleInstances"]["Satellite Predictor"]["module"] = "sat_predict";  // weather-sat pass predictor (this fork)
+    defConfig["moduleInstances"]["Satellite Predictor"]["enabled"] = false;
+    defConfig["moduleInstances"]["APT Decoder"]["module"] = "apt_decoder";  // NOAA APT image decoder (this fork)
+    defConfig["moduleInstances"]["APT Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["Meteor Demodulator"]["module"] = "meteor_demodulator";  // Meteor LRPT demod -> .s file (this fork)
+    defConfig["moduleInstances"]["Meteor Demodulator"]["enabled"] = false;
+    // CR34L: decoders, off by default; Signal Analysis switches them on to identify a signal
+    defConfig["moduleInstances"]["APRS Decoder"]["module"] = "aprs_decoder";
+    defConfig["moduleInstances"]["APRS Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["ISM Decoder"]["module"] = "ism_decoder";
+    defConfig["moduleInstances"]["ISM Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["PAGER Decoder"]["module"] = "pager_decoder";
+    defConfig["moduleInstances"]["PAGER Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["DMR Decoder"]["module"] = "digital_voice_decoder";
+    defConfig["moduleInstances"]["DMR Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["CW Decoder"]["module"] = "cw_decoder";
+    defConfig["moduleInstances"]["CW Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["Tone Decoder"]["module"] = "tone_decoder";
+    defConfig["moduleInstances"]["Tone Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["ACARS Decoder"]["module"] = "acars_decoder";
+    defConfig["moduleInstances"]["ACARS Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["VDL2 Decoder"]["module"] = "vdl2_decoder";
+    defConfig["moduleInstances"]["VDL2 Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["AIS Decoder"]["module"] = "ais_decoder";
+    defConfig["moduleInstances"]["AIS Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["ADS-B Decoder"]["module"] = "adsb_decoder";
+    defConfig["moduleInstances"]["ADS-B Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["M17 Decoder"]["module"] = "m17_decoder";
+    defConfig["moduleInstances"]["M17 Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["DAB Decoder"]["module"] = "dab_decoder";
+    defConfig["moduleInstances"]["DAB Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["SSTV Decoder"]["module"] = "kg_sstv_decoder";
+    defConfig["moduleInstances"]["SSTV Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["HRPT Decoder"]["module"] = "weather_sat_decoder";
+    defConfig["moduleInstances"]["HRPT Decoder"]["enabled"] = false;
 
 
     // Themes
@@ -246,6 +291,7 @@ int sdrpp_main(int argc, char* argv[]) {
 
     defConfig["offsets"]["SpyVerter"] = 120000000.0;
     defConfig["offsets"]["Ham-It-Up"] = 125000000.0;
+    defConfig["offsets"]["Upconverter 100 MHz"] = 100000000.0;  // CR34L
     defConfig["offsets"]["MMDS S-band (1998MHz)"] = -1998000000.0;
     defConfig["offsets"]["DK5AV X-Band"] = -6800000000.0;
     defConfig["offsets"]["Ku LNB (9750MHz)"] = -9750000000.0;
@@ -375,6 +421,7 @@ int sdrpp_main(int argc, char* argv[]) {
 
     // Load UI scaling
     style::uiScale = core::configManager.conf["uiScale"];
+    style::fontScale = std::clamp<float>(core::configManager.conf["fontScale"], 0.7f, 1.3f);
 
     core::configManager.release(true);
 

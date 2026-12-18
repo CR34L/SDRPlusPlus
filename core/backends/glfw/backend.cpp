@@ -11,6 +11,9 @@
 #include <stb_image.h>
 #include <stb_image_resize.h>
 #include <gui/gui.h>
+#include <gui/menus/display.h>
+#include <chrono>
+#include <thread>
 
 namespace backend {
     const char* OPENGL_VERSIONS_GLSL[] = {
@@ -87,7 +90,7 @@ namespace backend {
 
         // Create window with graphics context
         monitor = glfwGetPrimaryMonitor();
-        window = glfwCreateWindow(winWidth, winHeight, "SDR++ v" VERSION_STR " (Built at " __TIME__ ", " __DATE__ ")", NULL, NULL);
+        window = glfwCreateWindow(winWidth, winHeight, BUILD_TITLE_STR, NULL, NULL);
         if (window == NULL)
             return 1;
         glfwMakeContextCurrent(window);
@@ -105,7 +108,7 @@ namespace backend {
             
             // Create window with graphics context
             monitor = glfwGetPrimaryMonitor();
-            window = glfwCreateWindow(winWidth, winHeight, "SDR++ v" VERSION_STR " (Built at " __TIME__ ", " __DATE__ ")", NULL, NULL);
+            window = glfwCreateWindow(winWidth, winHeight, BUILD_TITLE_STR, NULL, NULL);
             if (window == NULL) {
                 flog::info("OpenGL {0}.{1} {2}was not supported", OPENGL_VERSIONS_MAJOR[i], OPENGL_VERSIONS_MINOR[i], OPENGL_VERSIONS_IS_ES[i] ? "ES " : "");
                 continue;
@@ -234,8 +237,27 @@ namespace backend {
 
     int renderLoop() {
         // Main loop
+        auto nextFrame = std::chrono::steady_clock::now();
         while (!glfwWindowShouldClose(window)) {
-            glfwPollEvents();
+            // CR34L: don't redraw the whole UI at display rate when nothing changes.
+            // Minimized/hidden: about 4 frames/s. No source running: redraw on input,
+            // otherwise at most 10 frames/s. Receiving: display rate, or the "Max UI
+            // Framerate" from the Display menu.
+            if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) || !glfwGetWindowAttrib(window, GLFW_VISIBLE)) {
+                glfwWaitEventsTimeout(0.25);
+            }
+            else if (!gui::mainWindow.isPlaying()) {
+                glfwWaitEventsTimeout(0.1);
+            }
+            else {
+                glfwPollEvents();
+            }
+            if (displaymenu::maxFps > 0) {
+                const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / displaymenu::maxFps));
+                const auto now = std::chrono::steady_clock::now();
+                if (nextFrame > now) { std::this_thread::sleep_until(nextFrame); }
+                nextFrame = std::max(now, nextFrame) + period;
+            }
 
             beginFrame();
             

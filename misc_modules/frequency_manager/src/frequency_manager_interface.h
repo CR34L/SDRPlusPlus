@@ -8,6 +8,7 @@ enum {
 
 // in: FreqManBookmark*. The list is created (shown on the waterfall) if it doesn't
 // exist; a bookmark already in the list at the same frequency is left as it is.
+// An empty/NULL list means the list currently selected in the frequency manager.
 struct FreqManBookmark {
     const char* list;
     const char* name;

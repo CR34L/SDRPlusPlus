@@ -24,3 +24,12 @@ misc_modules/modulation_monitor
 build.log
 decoder_modules/tetra_demodulator/src/decoder/codec/
 decoder_modules/tetra_demodulator/src/decoder/etsi_codec-patches/*.zip
+
+# Local tools, backups and archives around SDR++ (not part of the fork)
+extras/
+
+# agent tool state
+.omc/
+
+# Local secrets
+.env

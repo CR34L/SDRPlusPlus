@@ -12,12 +12,14 @@
 #include <cmath>
 #include <algorithm>
 #include <functional>
+#include <future>
 #include <fftw3.h>
 #include <filesystem>
 #include <map>
 #include <json.hpp>
 #include "digital_analyzer.h"
 #include "proto_decoder.h"
+#include "sync_detect.h"
 
 // Records every burst that shows up anywhere in the received band, without tuning:
 // the wideband IQ runs through a ring buffer (a few seconds), a fast FFT of its own
@@ -33,6 +35,7 @@ namespace burst_capture {
         int id = 0;
         std::string time;          // local time of the start
         std::chrono::steady_clock::time_point seen;
+        double tStart = 0, tEnd = 0;  // steady clock seconds (the waterfall's time base)
         double freq = 0;           // Hz
         double width = 0;          // occupied bandwidth, Hz
         double duration = 0;       // s, of the active part
@@ -55,16 +58,32 @@ namespace burst_capture {
         float inbandSnr = 0;       // dB, signal band against the rest of the capture
         std::vector<float> envPlot;   // amplitude over time
         std::vector<float> freqPlot;  // instantaneous frequency (kHz) over time
+        std::string offlineBy;        // system of the offline decoder that decoded it
+        std::string offlineLabel;     // its short label (waterfall)
+        std::string offlineTried;     // every offline decoder's result, one line each
+    };
+
+    // a decoder that runs on a recording (decoder_modules/*/src/offline.h)
+    struct OfflineResult {
+        bool synced = false;
+        int framesOk = 0, framesBad = 0;
+        std::string system, label, text;
+    };
+    struct OfflineDecoder {
+        std::string id;      // module type, e.g. "acars_decoder"
+        std::string system;  // shown name
+        std::function<OfflineResult(const std::complex<float>*, size_t, double)> fn;
     };
 
     struct Settings {
         std::atomic<bool> on{ false };
         std::atomic<float> trigger{ 12.0f };   // dB above the noise of each bin
-        std::atomic<bool> useRtl433{ true };
         std::atomic<int> keep{ 300 };          // captures kept (list and files)
         std::atomic<float> mergeHz{ 25000.0f }; // parts closer than this are one signal
                                                // (FSK tones, keying splatter)
     };
+
+    inline double steadySec() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
     class Engine {
     public:
@@ -72,6 +91,8 @@ namespace burst_capture {
         std::function<double()> centerFreq;  // tuned centre of the IQ stream
         std::string dir;                      // where the files go
         std::string rtl433;                   // path of rtl_433, empty = none
+        std::vector<OfflineDecoder> offline;  // set before start()
+        std::function<bool(const std::string&)> offlineAllowed;  // user switch per decoder id
 
         ~Engine() { stop(); }
 
@@ -174,6 +195,8 @@ namespace burst_capture {
                 j.iq.resize(total - a);
                 for (uint64_t i = a; i < total; i++) { j.iq[i - a] = ring[i % L]; }
                 j.fsIn = ringFs;
+                j.tEnd = steadySec();
+                j.tStart = j.tEnd - (double)(total - a) / ringFs;
             }
             const double center = centerFreq ? centerFreq() : 0;
             j.offset = freq - center;
@@ -259,6 +282,7 @@ namespace burst_capture {
             float snr;
             bool continuous;
             std::chrono::system_clock::time_point when;
+            double tStart = 0, tEnd = 0;  // steady clock seconds
         };
 
         std::atomic<bool> running{ false };
@@ -582,6 +606,9 @@ namespace burst_capture {
                 if (b <= a + 64) { return; }
                 j.iq.resize(b - a);
                 for (uint64_t i = a; i < b; i++) { j.iq[i - a] = ring[i % L]; }
+                const double now = steadySec();
+                j.tStart = now - (double)(total - std::min(total, s0)) / fs;
+                j.tEnd = now - (double)(total - std::min(total, s1)) / fs;
             }
             j.fsIn = fs;
             j.offset = e.freq - e.center;
@@ -863,6 +890,8 @@ namespace burst_capture {
         Capture process(Job& j) {
             Capture c;
             c.seen = std::chrono::steady_clock::now();
+            c.tStart = j.tStart;
+            c.tEnd = j.tEnd;
             c.freq = j.freq;
             c.width = j.width;
             c.snr = j.snr;
@@ -930,11 +959,32 @@ namespace burst_capture {
                     c.dig.digital = !c.irregular;
                     c.dig.modulation = c.irregular ? "" : "OOK/ASK";
                     c.dig.symbolRate = 0;
-                    c.dig.systems = c.irregular ? "" : (fabs(c.freq - 1090e6) < 2e6 ? "ADS-B / Mode S" : "Remote control / sensor (OOK)");
+                    c.dig.systems = c.irregular ? "" : fabs(c.freq - 1090e6) < 2e6 ? "ADS-B / Mode S"
+                                     : (c.freq >= 129e6 && c.freq <= 137e6) ? "ACARS (aircraft data burst)"
+                                     : "Remote control / sensor (OOK)";
                     if (c.irregular) { c.kind = "Random pulses: interference or fragments, no data"; }
                 }
                 else if (!c.dig.digital && c.width < 3000 && c.inbandSnr >= 10) { c.kind = "Carrier / CW blip"; }
                 else if (c.inbandSnr < 10) { c.kind = "Too weak to classify"; }
+            }
+
+            // a frame sync word settles the system (DMR vs P25 vs NXDN, POCSAG vs noise)
+            // where modulation features can only guess
+            if (c.width < 40000) {
+                const auto sd = sync_detect::detect(x, c.fs);
+                if (sd.found) {
+                    c.dig.valid = true;
+                    c.dig.digital = true;
+                    c.dig.modulation = sd.modulation;
+                    c.dig.symbolRate = sd.symbolRate;
+                    c.dig.systems = sd.system;
+                    c.dig.verified = sd.summary;
+                    c.dig.whyEn = sd.whyEn;
+                    c.dig.whyDe = sd.whyDe;
+                    c.dig.confidence = 1;
+                    c.irregular = false;
+                    c.kind.clear();
+                }
             }
 
             // file, named so that rtl_433 knows frequency, rate and format
@@ -955,10 +1005,12 @@ namespace burst_capture {
                 fclose(f);
             }
 
-            if (settings.useRtl433 && !rtl433.empty()) { runRtl433(c); }
+            if (!rtl433.empty()) { runRtl433(c); }  // always, on every band
+            runOffline(c, x);
 
             // list text: a decoded device, else a known system, else rtl_433's guess,
             // else the modulation
+            if (c.summary.empty() && !c.dig.verified.empty()) { c.summary = c.dig.verified; }
             if (c.summary.empty()) {
                 if (c.dig.digital && (!c.dig.systems.empty() || c.guess.empty())) {
                     c.summary = c.dig.modulation;
@@ -974,6 +1026,41 @@ namespace burst_capture {
                 else { c.summary = c.continuous ? "continuous signal" : "unknown"; }
             }
             return c;
+        }
+
+        // every offline decoder on the recording at the same time, one thread each:
+        // short bursts are decoded even when no live decoder was on them
+        void runOffline(Capture& c, const std::vector<cf>& x) {
+            if (offline.empty() || x.size() < 64) { return; }
+            std::vector<const OfflineDecoder*> use;
+            for (auto& d : offline) {
+                if (!offlineAllowed || offlineAllowed(d.id)) { use.push_back(&d); }
+            }
+            std::vector<std::future<OfflineResult>> fut;
+            for (auto* d : use) {
+                fut.push_back(std::async(std::launch::async, [d, &x, fs = c.fs]() {
+                    try { return d->fn(x.data(), x.size(), fs); }
+                    catch (...) { return OfflineResult(); }
+                }));
+            }
+            const OfflineResult* best = nullptr;
+            std::vector<OfflineResult> res;
+            for (auto& f : fut) { res.push_back(f.get()); }
+            c.offlineTried.clear();
+            for (size_t i = 0; i < res.size(); i++) {
+                const OfflineResult& r = res[i];
+                char l[160];
+                snprintf(l, sizeof(l), "%s: %s, %d ok / %d bad\n", use[i]->system.c_str(), r.synced ? "decoded" : "no sync", r.framesOk, r.framesBad);
+                c.offlineTried += l;
+                if (r.synced && (!best || r.framesOk > best->framesOk)) { best = &r; }
+            }
+            if (!best) { return; }
+            c.offlineBy = best->system.empty() ? "decoder" : best->system;
+            c.offlineLabel = best->label.empty() ? c.offlineBy : best->label;
+            c.summary = c.offlineLabel;
+            if (c.decoded.empty() && !best->text.empty()) { c.decoded = best->text.substr(0, 4000); }
+            c.dig.valid = true;
+            c.dig.verified = c.offlineBy;
         }
 
         void runRtl433(Capture& c) {

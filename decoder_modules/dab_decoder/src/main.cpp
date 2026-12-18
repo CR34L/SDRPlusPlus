@@ -14,6 +14,8 @@
 #include <chrono>
 #include "dab_dsp.h"
 #include <gui/widgets/constellation_diagram.h>
+#include <decoder_probe.h>
+#include <atomic>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -30,12 +32,10 @@ ConfigManager config;
 #define INPUT_SAMPLE_RATE   2.048e6
 #define VFO_BANDWIDTH       1.6e6
 
-class M17DecoderModule : public ModuleManager::Instance {
+class DABDecoderModule : public ModuleManager::Instance {
 public:
-    M17DecoderModule(std::string name)  {
+    DABDecoderModule(std::string name)  {
         this->name = name;
-
-        file = std::ofstream("sync4.f32", std::ios::out | std::ios::binary);
 
         // Load config
         config.acquire();
@@ -57,9 +57,11 @@ public:
         ns.start();
 
         gui::menu.registerEntry(name, menuHandler, this, this);
+        core::modComManager.registerInterface("dab_decoder", name, moduleInterfaceHandler, this);
     }
 
-    ~M17DecoderModule() {
+    ~DABDecoderModule() {
+        core::modComManager.unregisterInterface(name);
         gui::menu.removeEntry(name);
         // Stop DSP Here
         if (enabled) {
@@ -68,8 +70,6 @@ public:
             ns.stop();
             sigpath::vfoManager.deleteVFO(vfo);
         }
-
-        sigpath::sinkManager.unregisterStream(name);
     }
 
     void postInit() {}
@@ -106,7 +106,7 @@ public:
 
 private:
     static void menuHandler(void* ctx) {
-        M17DecoderModule* _this = (M17DecoderModule*)ctx;
+        DABDecoderModule* _this = (DABDecoderModule*)ctx;
 
         float menuWidth = ImGui::GetContentRegionAvail().x;
 
@@ -114,13 +114,75 @@ private:
 
         _this->constDiagram.draw();
 
+        uint32_t ok = _this->ffsync.prsOk;
+        uint32_t bad = _this->ffsync.prsBad;
+        ImGui::Text("Frame sync: %s", (_this->synced()) ? "yes" : "no");
+        ImGui::Text("Frames ok/bad: %u / %u", ok, bad);
+        ImGui::Text("Carrier offset: %.0f Hz", (float)_this->ffsync.offsetHz);
+        ImGui::TextDisabled("Sync/constellation only, FIC/ensemble not decoded");
+
         if (!_this->enabled) { style::endDisabled(); }
     }
 
-    std::ofstream file;
+    // DAB transmission frames are 96 ms long, so a present ensemble gives ~10 phase
+    // reference symbols per second. Synced = most recent PRS were good.
+    bool synced() {
+        return enabled && ffsync.lastPrsRatio >= dab::FrameFreqSync::PRS_RATIO_OK &&
+               std::chrono::steady_clock::now() - lastGoodTime() < std::chrono::milliseconds(500);
+    }
+
+    std::chrono::steady_clock::time_point lastGoodTime() {
+        uint32_t ok = ffsync.prsOk;
+        auto now = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lck(syncMtx);
+        if (ok != lastOkSeen) { lastOkSeen = ok; lastOkTime = now; }
+        return lastOkTime;
+    }
+
+    // Decoder probe interface (decoder_probe.h), used by Signal Analysis
+    static void moduleInterfaceHandler(int code, void* in, void* out, void* ctx) {
+        DABDecoderModule* _this = (DABDecoderModule*)ctx;
+        if (code == DECODER_PROBE_CMD_GET_INFO && out) {
+            DecoderProbeInfo* info = (DecoderProbeInfo*)out;
+            info->version = DECODER_PROBE_VERSION;
+            info->system = "DAB/DAB+";
+            info->modulations = "OFDM,pi/4-DQPSK";
+            info->symbolRate = 1000.0 / 1.246; // mode I: 1.246 ms per OFDM symbol
+            info->bandwidth = VFO_BANDWIDTH;
+            info->bands = "174-240 MHz (Band III)";
+            info->settleMs = 600; // 96 ms frames, a few PRS needed
+            info->modes = "";
+        }
+        else if (code == DECODER_PROBE_CMD_GET_STATUS && out) {
+            DecoderProbeStatus* ps = (DecoderProbeStatus*)out;
+            uint32_t ok = _this->ffsync.prsOk - _this->probeOk0;
+            uint32_t bad = _this->ffsync.prsBad - _this->probeBad0;
+            bool sync = _this->synced();
+            ps->version = DECODER_PROBE_VERSION;
+            ps->synced = sync;
+            ps->framesOk = ok;
+            ps->framesBad = bad;
+            float c = (ok + bad) ? (float)ok / (float)(ok + bad) : 0.0f;
+            if (ok < 3) { c *= (float)ok / 3.0f; }
+            ps->confidence = c;
+            ps->mode[0] = 0;
+            snprintf(ps->detail, sizeof(ps->detail), "mode I sync, offset %.0f Hz (ensemble not decoded)", (float)_this->ffsync.offsetHz);
+        }
+        else if (code == DECODER_PROBE_CMD_RESET_STATUS) {
+            _this->probeOk0 = _this->ffsync.prsOk.load();
+            _this->probeBad0 = _this->ffsync.prsBad.load();
+        }
+        // DECODER_PROBE_CMD_SET_MODE: no modes, ignored
+    }
+
+    std::atomic<uint32_t> probeOk0{ 0 };
+    std::atomic<uint32_t> probeBad0{ 0 };
+    std::mutex syncMtx;
+    uint32_t lastOkSeen = 0;
+    std::chrono::steady_clock::time_point lastOkTime;
 
     static void handler(dsp::complex_t* data, int count, void* ctx) {
-        M17DecoderModule* _this = (M17DecoderModule*)ctx;
+        DABDecoderModule* _this = (DABDecoderModule*)ctx;
         //_this->file.write((char*)data, count * sizeof(dsp::complex_t));
 
         dsp::complex_t* buf = _this->constDiagram.acquireBuffer();
@@ -150,11 +212,11 @@ MOD_EXPORT void _INIT_() {
 }
 
 MOD_EXPORT ModuleManager::Instance* _CREATE_INSTANCE_(std::string name) {
-    return new M17DecoderModule(name);
+    return new DABDecoderModule(name);
 }
 
 MOD_EXPORT void _DELETE_INSTANCE_(void* instance) {
-    delete (M17DecoderModule*)instance;
+    delete (DABDecoderModule*)instance;
 }
 
 MOD_EXPORT void _END_() {

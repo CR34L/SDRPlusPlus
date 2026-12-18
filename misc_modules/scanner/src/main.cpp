@@ -4,6 +4,8 @@
 #include <gui/style.h>
 #include <gui/smgui.h>
 #include <gui/main_window.h>
+#include <gui/auto_lock.h>
+#include <gui/widgets/menu_icons.h>
 #include <signal_path/signal_path.h>
 #include <config.h>
 #include <core.h>
@@ -86,6 +88,7 @@ public:
 
         loadConfig();
         gui::menu.registerEntry(name, menuHandler, this, NULL);
+        gui::menu.setEntryIcon(name, headerIcon, this, ImVec4(0.85f, 0.32f, 0.72f, 1.0f));
         monitorRun = true;
         monitorThread = std::thread(&ScannerModule::monitor, this);
         fftRedrawHandler.ctx = this;
@@ -95,6 +98,7 @@ public:
 
     ~ScannerModule() {
         gui::menu.removeEntry(name);
+        gui::menu.clearEntryIcon(name);
         gui::waterfall.onFFTRedraw.unbindHandler(&fftRedrawHandler);
         stop();
         monitorRun = false;
@@ -171,19 +175,24 @@ private:
         }
         if (_this->running) { ImGui::EndDisabled(); }
 
-        // resume: after a fixed time on the signal, or after this long silence
-        ImGui::LeftLabel("Resume");
-        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::Combo(("##scanner_resume_mode_" + _this->name).c_str(), &_this->resumeMode, "After time\0After silence\0")) {
-            _this->saveConfig();
-        }
-        SmGui::Hint(_this->resumeMode == RESUME_TIME
-                    ? "Scans on after the time below, even if the signal is still there.\nScannt nach der Zeit unten weiter, auch wenn das Signal noch da ist."
-                    : "Stays while the signal lasts, scans on after the time below of silence.\nBleibt, solange das Signal da ist; scannt nach der Zeit unten Stille weiter.");
-        ImGui::LeftLabel("Resume after (s)");
-        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::SliderInt("##scanner_resume", &_this->resumeSec, 1, 60)) {
-            _this->saveConfig();
+        // when to go on: the same rules as auto tune
+        {
+            const float w = ImGui::GetContentRegionAvail().x;
+            ImGui::TextUnformatted("Minimum time per signal");
+            ImGui::SetNextItemWidth(w);
+            if (ImGui::SliderFloat(("##scanner_dwell_" + _this->name).c_str(), &_this->minDwell, 1.0f, 60.0f, "%.0f s")) { _this->saveConfig(); }
+            SmGui::Hint("Stays at least this long on a signal. Then a new transmission in view takes over, else the scan goes on once the signal has ended.\n"
+                        "Bleibt mindestens so lange auf einem Signal. Danach übernimmt eine neue Sendung im Bild, sonst geht der Scan weiter, sobald das Signal vorbei ist.");
+            ImGui::TextUnformatted("Wait after the signal ends");
+            ImGui::SetNextItemWidth(w);
+            if (ImGui::SliderFloat(("##scanner_hold_" + _this->name).c_str(), &_this->holdSec, 0.2f, 30.0f, "%.1f s")) { _this->saveConfig(); }
+            SmGui::Hint("Keeps listening after a transmission stops, so the answer on the same frequency is heard too.\n"
+                        "Hört nach dem Ende einer Sendung weiter zu, damit auch die Antwort auf derselben Frequenz zu hören ist.");
+            ImGui::TextUnformatted("Ignore steady signals after");
+            ImGui::SetNextItemWidth(w);
+            if (ImGui::SliderFloat(("##scanner_steady_" + _this->name).c_str(), &_this->staticSec, 0.0f, 300.0f, _this->staticSec > 0 ? "%.0f s on air" : "off")) { _this->saveConfig(); }
+            SmGui::Hint("A channel on air longer than this without a pause (carrier, beacon, interference) is skipped until it goes quiet.\n"
+                        "Ein Kanal, der länger ohne Pause sendet (Träger, Bake, Störung), wird übersprungen, bis er verstummt.");
         }
 
         ImGui::LeftLabel("Level");
@@ -609,6 +618,9 @@ private:
         std::sort(listFreqs.begin(), listFreqs.end());
         listIdx = 0;
         current = listFreqs[0];
+        chans.clear();
+        claimedVfo = gui::waterfall.selectedVFO;
+        if (!claimedVfo.empty()) { autolock::claim(claimedVfo, name); }
         listMode = true;
         receiving = false;
         tuning = true;
@@ -670,6 +682,9 @@ private:
         if (bandId > 0 && bandId <= BAND_COUNT) { setRadioMode(BANDS[bandId - 1]); }
         userSquelch = false;
         squelchTakeOver();
+        chans.clear();
+        claimedVfo = gui::waterfall.selectedVFO;
+        if (!claimedVfo.empty()) { autolock::claim(claimedVfo, name); }
         listMode = false;
         current = startFreq;
         receiving = false;
@@ -765,6 +780,7 @@ private:
         if (curMode != RADIO_SQUELCH_POWER || curLevel != (gateOpen ? SQUELCH_OPEN : SQUELCH_SHUT)) {
             squelchTaken = false;
             userSquelch = true;
+            saveConfig();  // stays the user's squelch after a restart too
             return;
         }
         if (open == gateOpen) { return; }
@@ -833,6 +849,70 @@ private:
             core::modComManager.callInterface("Recorder", RECORDER_IFACE_CMD_STOP, NULL, NULL);
         }
         recording = false;
+    }
+
+    static double nowSec() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    // channels seen on air: when they started, so new transmissions are noticed and
+    // steady ones (carriers, beacons) are skipped. A channel is forgotten once it
+    // was seen quiet for longer than CHAN_GAP; channels out of view keep their state.
+    struct ChanState {
+        double freq;
+        double firstAbove;
+        double lastAbove;
+    };
+    static constexpr double CHAN_GAP = 1.5;
+    std::map<long long, ChanState> chans;
+
+    long long chanKey(double f) { return llround(f / std::max(interval, 1.0)); }
+
+    bool isSteady(double f, double t) {
+        if (staticSec <= 0.0f) { return false; }
+        auto it = chans.find(chanKey(f));
+        return it != chans.end() && t - it->second.firstAbove > staticSec;
+    }
+
+    void observe(double f, float lvl, double t) {
+        const long long k = chanKey(f);
+        auto it = chans.find(k);
+        if (lvl >= level) {
+            if (it == chans.end()) { chans[k] = { f, t, t }; }
+            else { it->second.lastAbove = t; }
+        }
+        else if (it != chans.end() && t - it->second.lastAbove > CHAN_GAP) {
+            chans.erase(it);
+        }
+    }
+
+    // every channel of the band inside the visible spectrum
+    void observeView(float* data, int dataWidth, double wfStart, double wfEnd, double wfWidth, double vfoWidth, double t) {
+        if (interval <= 0) { return; }
+        const double lo = std::max(startFreq, wfStart + vfoWidth / 2.0), hi = std::min(stopFreq, wfEnd - vfoWidth / 2.0);
+        double f = startFreq + std::ceil((lo - startFreq) / interval) * interval;
+        for (int n = 0; f <= hi && n < 20000; f += interval, n++) {
+            observe(f, getMaxLevel(data, f, vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth), t);
+        }
+    }
+
+    // the newest transmission in view that started after `since`, 0 = none
+    double newestChannel(double since, double t) {
+        double best = 0, bestStart = since;
+        for (auto& [k, c] : chans) {
+            if (c.firstAbove <= bestStart || t - c.lastAbove > 0.3) { continue; }
+            if (fabs(c.freq - current) < interval / 2.0) { continue; }
+            if (c.freq < startFreq || c.freq > stopFreq || isBlockedList(c.freq) || isSteady(c.freq, t)) { continue; }
+            best = c.freq;
+            bestStart = c.firstAbove;
+        }
+        return best;
+    }
+
+    // radar in the menu header: sweeping while scanning, pulsing on a signal
+    static void headerIcon(ImDrawList* dl, ImVec2 c, float size, ImU32 col, void* ctx) {
+        ScannerModule* _this = (ScannerModule*)ctx;
+        menuicons::drawRadar(dl, c, size, col, _this->running, _this->running && _this->receiving);
     }
 
     void worker() {
@@ -912,22 +992,38 @@ private:
                 measured = getMaxLevel(data, current, vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth);
                 gate(receiving && measured >= level);
 
+                const double t = nowSec();
+                if (listMode) { observe(current, measured, t); }
+                else { observeView(data, dataWidth, wfStart, wfEnd, wfWidth, vfoWidth, t); }
+
                 if (receiving) {
                     float maxLevel = getMaxLevel(data, current, vfoWidth, dataWidth, wfStart, wfWidth);
                     if (maxLevel >= level) {
                         lastSignalTime = now;
                     }
-                    if (resumeMode == RESUME_TIME
-                        ? (std::chrono::duration_cast<std::chrono::milliseconds>(now - receiveStartTime)).count() > resumeSec * 1000
-                        : (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSignalTime)).count() > resumeSec * 1000) {
-                        setReceiving(false);
-                        if (listMode) { listNext(now); }
+                    // after the minimum stay: a new transmission in view takes over;
+                    // else go on once this one has ended (plus the wait) or turned steady
+                    const double dwell = std::chrono::duration<double>(now - receiveStartTime).count();
+                    const double silent = std::chrono::duration<double>(now - lastSignalTime).count();
+                    if (dwell >= minDwell) {
+                        const double nf = listMode ? 0.0 : newestChannel(t - dwell, t);
+                        if (nf != 0.0) {
+                            setReceiving(false);
+                            reverseLock = false;
+                            current = nf;
+                            lastSignalTime = now;
+                            setReceiving(true);
+                        }
+                        else if (silent > holdSec || isSteady(current, t)) {
+                            setReceiving(false);
+                            if (listMode) { listNext(now); }
+                        }
                     }
                 }
                 else if (listMode) {
                     // list scan: check the current entry, else go on to the next one
                     float maxLevel = getMaxLevel(data, current, vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth);
-                    if (maxLevel >= level && !isBlocked(current)) {
+                    if (maxLevel >= level && !isBlocked(current) && !isSteady(current, nowSec())) {
                         lastSignalTime = now;
                         setReceiving(true);
                     }
@@ -980,6 +1076,10 @@ private:
         scannerTuned = 0;
         receiving = false;
         recordStop();
+        if (!claimedVfo.empty()) {
+            autolock::release(claimedVfo);
+            claimedVfo.clear();
+        }
     }
 
     // when not scanning: the level stays the squelch on the frequency tuned to,
@@ -1039,7 +1139,7 @@ private:
             if (freq < bottomLimit) { bottomLimit = freq; }
             if (freq > topLimit) { topLimit = freq; }
 
-            if (isBlocked(freq)) { continue; }
+            if (isBlocked(freq) || isSteady(freq, nowSec())) { continue; }
 
             // Check signal level
             float maxLevel = getMaxLevel(data, freq, vfoWidth * (passbandRatio * 0.01f), dataWidth, wfStart, wfWidth);
@@ -1076,6 +1176,10 @@ private:
             if (c.contains("level")) { level = c["level"]; }
             if (c.contains("resumeMode")) { resumeMode = std::clamp<int>(c["resumeMode"], 0, 1); }
             if (c.contains("resumeSec")) { resumeSec = std::clamp<int>(c["resumeSec"], 1, 60); }
+            if (c.contains("userSquelch")) { userSquelch = c["userSquelch"]; }
+            minDwell = c.contains("minDwell") ? std::clamp<float>(c["minDwell"], 1.0f, 60.0f) : 5.0f;
+            if (c.contains("holdSec")) { holdSec = std::clamp<float>(c["holdSec"], 0.2f, 30.0f); }
+            if (c.contains("staticSec")) { staticSec = std::clamp<float>(c["staticSec"], 0.0f, 300.0f); }
             if (c.contains("record")) { recordEnabled = c["record"]; }
             if (c.contains("blacklist")) {
                 for (auto& f : c["blacklist"]) { blacklist.push_back(f); }
@@ -1099,6 +1203,10 @@ private:
         c["interval"] = interval;
         c["level"] = level;
         c["resumeSec"] = resumeSec;
+        c["minDwell"] = minDwell;
+        c["userSquelch"] = (bool)userSquelch;
+        c["holdSec"] = holdSec;
+        c["staticSec"] = staticSec;
         c["resumeMode"] = resumeMode;
         c["record"] = recordEnabled;
         c["blacklist"] = blacklist;
@@ -1120,7 +1228,11 @@ private:
     double current = 88000000.0;
     double passbandRatio = 10.0;
     int tuningTime = 250;
-    int resumeSec = 10;
+    int resumeSec = 10;   // old setting, kept in the config only
+    float minDwell = 5.0f;  // stay at least this long on a signal
+    float holdSec = 3.0f;   // listen on this long after it ended
+    float staticSec = 60.0f; // on air longer than this without a pause: steady, skipped (0 = off)
+    std::string claimedVfo;  // VFO the scanner tunes; auto tune pauses on it
     int resumeMode = RESUME_TIME;
     double leftFreq = 0;
     double scannerTuned = 0;        // frequency the scanner tuned to at the last tick

@@ -159,6 +159,12 @@ namespace sourcemenu {
     }
 
     void init() {
+        // CR34L: a 100 MHz upconverter is offered also in configs made before it existed
+        core::configManager.acquire();
+        bool addUp = !core::configManager.conf["offsets"].contains("Upconverter 100 MHz");
+        if (addUp) { core::configManager.conf["offsets"]["Upconverter 100 MHz"] = 100000000.0; }
+        core::configManager.release(addUp);
+
         // Load offset modes
         reloadOffsets();
 
@@ -282,6 +288,39 @@ namespace sourcemenu {
             ImGui::EndPopup();
         }
         return open;
+    }
+
+    void drawUpconverter() {
+        ImGui::LeftLabel("Upconverter");
+        ImGui::FillWidth();
+        if (ImGui::Combo("##_sdrpp_offset_quick", &offsetId, offsets.txt)) {
+            selectOffsetById(offsetId);
+            core::configManager.acquire();
+            core::configManager.conf["selectedOffset"] = offsets.key(offsetId);
+            core::configManager.release(true);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Frequency converter in front of the receiver (e.g. a 100 MHz upconverter for shortwave).\n"
+                              "The display shows the real frequency; the receiver is tuned %+.3f MHz from it.\n"
+                              "Frequenzumsetzer vor dem Empfänger (z. B. 100-MHz-Upconverter für Kurzwelle).\n"
+                              "Die Anzeige zeigt die echte Frequenz; der Empfänger wird um %+.3f MHz versetzt abgestimmt.",
+                              effectiveOffset / 1e6, effectiveOffset / 1e6);
+        }
+        if (offsetId == OFFSET_ID_MANUAL) {
+            ImGui::LeftLabel("Offset (MHz)");
+            ImGui::FillWidth();
+            double mhz = manualOffset / 1e6;
+            if (ImGui::InputDouble("##_sdrpp_offset_quick_man", &mhz, 1.0, 10.0, "%.6f")) {
+                manualOffset = mhz * 1e6;
+                updateOffset();
+                core::configManager.acquire();
+                core::configManager.conf["manualOffset"] = manualOffset;
+                core::configManager.release(true);
+            }
+        }
+        else if (offsetId != OFFSET_ID_NONE) {
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.2f, 1.0f), "Converter active: %+.3f MHz", effectiveOffset / 1e6);
+        }
     }
 
     void draw(void* ctx) {

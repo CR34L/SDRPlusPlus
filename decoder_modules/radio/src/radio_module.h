@@ -4,6 +4,7 @@
 #include <gui/gui.h>
 #include <gui/style.h>
 #include <signal_path/signal_path.h>
+#include <gui/menus/source.h>
 #include <config.h>
 #include <dsp/chain.h>
 #include <dsp/noise_reduction/noise_blanker.h>
@@ -74,6 +75,9 @@ public:
             created = true;
         }
         selectedDemodID = config.conf[name]["selectedDemodId"];
+        if (config.conf[name].contains("advancedOpen")) {
+            advancedOpen = config.conf[name]["advancedOpen"];
+        }
         config.release(created);
 
         // Initialize the VFO
@@ -129,6 +133,7 @@ public:
 
         // Register the menu
         gui::menu.registerEntry(name, menuHandler, this, this);
+        gui::controlBar.registerControls(name, toolbarHandler, this); // CR34L: controls in the bar under the top bar
 
         // Register the module interface
         core::modComManager.registerInterface("radio", name, moduleInterfaceHandler, this);
@@ -137,6 +142,7 @@ public:
     ~RadioModule() {
         core::modComManager.unregisterInterface(name);
         gui::menu.removeEntry(name);
+        gui::controlBar.removeControls(name);
         stream.stop();
         if (enabled) {
             disable();
@@ -192,39 +198,32 @@ private:
         if (!_this->enabled) { style::beginDisabled(); }
 
         float menuWidth = ImGui::GetContentRegionAvail().x;
-        ImGui::BeginGroup();
 
-        ImGui::Columns(4, CONCAT("RadioModeColumns##_", _this->name), false);
-        if (ImGui::RadioButton(CONCAT("NFM##_", _this->name), _this->selectedDemodID == 0) && _this->selectedDemodID != 0) {
-            _this->selectDemodByID(RADIO_DEMOD_NFM);
+        // Demodulator selection: big toggle buttons in a 4x2 grid, the active mode highlighted
+        {
+            static const char* modeNames[8] = { "NFM", "AM", "USB", "LSB", "WFM", "DSB", "CW", "RAW" };
+            static const int modeIds[8] = { RADIO_DEMOD_NFM, RADIO_DEMOD_AM, RADIO_DEMOD_USB, RADIO_DEMOD_LSB,
+                                            RADIO_DEMOD_WFM, RADIO_DEMOD_DSB, RADIO_DEMOD_CW, RADIO_DEMOD_RAW };
+            ImGuiStyle& st = ImGui::GetStyle();
+            float spacing = st.ItemSpacing.x;
+            float btnW = (menuWidth - 3.0f * spacing) / 4.0f;
+            float btnH = ImGui::GetFrameHeight() * 1.5f;
+            for (int i = 0; i < 8; i++) {
+                if (i % 4) { ImGui::SameLine(0, spacing); }
+                bool active = (_this->selectedDemodID == modeIds[i]);
+                if (active) {
+                    // Theme accent (the blue of checkmarks/slider grabs): ButtonActive is
+                    // barely distinguishable from Button in most themes
+                    ImGui::PushStyleColor(ImGuiCol_Button, st.Colors[ImGuiCol_SliderGrab]);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, st.Colors[ImGuiCol_SliderGrabActive]);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, st.Colors[ImGuiCol_SliderGrabActive]);
+                }
+                if (ImGui::Button((std::string(modeNames[i]) + "##_radio_mode_" + _this->name).c_str(), ImVec2(btnW, btnH)) && !active) {
+                    _this->selectDemodByID((DemodID)modeIds[i]);
+                }
+                if (active) { ImGui::PopStyleColor(3); }
+            }
         }
-        if (ImGui::RadioButton(CONCAT("WFM##_", _this->name), _this->selectedDemodID == 1) && _this->selectedDemodID != 1) {
-            _this->selectDemodByID(RADIO_DEMOD_WFM);
-        }
-        ImGui::NextColumn();
-        if (ImGui::RadioButton(CONCAT("AM##_", _this->name), _this->selectedDemodID == 2) && _this->selectedDemodID != 2) {
-            _this->selectDemodByID(RADIO_DEMOD_AM);
-        }
-        if (ImGui::RadioButton(CONCAT("DSB##_", _this->name), _this->selectedDemodID == 3) && _this->selectedDemodID != 3) {
-            _this->selectDemodByID(RADIO_DEMOD_DSB);
-        }
-        ImGui::NextColumn();
-        if (ImGui::RadioButton(CONCAT("USB##_", _this->name), _this->selectedDemodID == 4) && _this->selectedDemodID != 4) {
-            _this->selectDemodByID(RADIO_DEMOD_USB);
-        }
-        if (ImGui::RadioButton(CONCAT("CW##_", _this->name), _this->selectedDemodID == 5) && _this->selectedDemodID != 5) {
-            _this->selectDemodByID(RADIO_DEMOD_CW);
-        };
-        ImGui::NextColumn();
-        if (ImGui::RadioButton(CONCAT("LSB##_", _this->name), _this->selectedDemodID == 6) && _this->selectedDemodID != 6) {
-            _this->selectDemodByID(RADIO_DEMOD_LSB);
-        }
-        if (ImGui::RadioButton(CONCAT("RAW##_", _this->name), _this->selectedDemodID == 7) && _this->selectedDemodID != 7) {
-            _this->selectDemodByID(RADIO_DEMOD_RAW);
-        };
-        ImGui::Columns(1, CONCAT("EndRadioModeColumns##_", _this->name), false);
-
-        ImGui::EndGroup();
 
         if (!_this->bandwidthLocked) {
             ImGui::LeftLabel("Bandwidth");
@@ -232,26 +231,6 @@ private:
             if (ImGui::InputFloat(("##_radio_bw_" + _this->name).c_str(), &_this->bandwidth, 1, 100, "%.0f")) {
                 _this->bandwidth = std::clamp<float>(_this->bandwidth, _this->minBandwidth, _this->maxBandwidth);
                 _this->setBandwidth(_this->bandwidth);
-            }
-        }
-
-        // VFO snap interval
-        ImGui::LeftLabel("Snap Interval");
-        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-        if (ImGui::InputInt(("##_radio_snap_" + _this->name).c_str(), &_this->snapInterval, 1, 100)) {
-            if (_this->snapInterval < 1) { _this->snapInterval = 1; }
-            _this->vfo->setSnapInterval(_this->snapInterval);
-            config.acquire();
-            config.conf[_this->name][_this->selectedDemod->getName()]["snapInterval"] = _this->snapInterval;
-            config.release(true);
-        }
-
-        // Deemphasis mode
-        if (_this->deempAllowed) {
-            ImGui::LeftLabel("De-emphasis");
-            ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
-            if (ImGui::Combo(("##_radio_wfm_deemp_" + _this->name).c_str(), &_this->deempId, _this->deempModes.txt)) {
-                _this->setDeemphasisMode(_this->deempModes[_this->deempId]);
             }
         }
 
@@ -270,9 +249,7 @@ private:
                 // and weaker noise is muted)
                 float btnW = ImGui::CalcTextSize("Set").x + ImGui::GetStyle().FramePadding.x * 2.0f;
                 ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - btnW - ImGui::GetStyle().ItemSpacing.x);
-                if (ImGui::SliderFloat(("##_radio_sqelch_lvl_" + _this->name).c_str(), &_this->squelchLevel, _this->MIN_SQUELCH, _this->MAX_SQUELCH, "%.3fdB")) {
-                    _this->setSquelchLevel(_this->squelchLevel);
-                }
+                _this->squelchSlider(("##_radio_sqelch_lvl_" + _this->name).c_str(), "%.1f dB");
                 ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x);
                 if (ImGui::Button(("Set##_radio_sqelch_set_" + _this->name).c_str())) {
                     _this->setSquelchLevel(_this->powerSquelch.getLevel() - 2.0f);
@@ -292,6 +269,91 @@ private:
                         _this->setCTCSSTone(_this->ctcssTones[_this->ctcssToneId]);
                     }
                 }
+            }
+        }
+
+
+        // Display the squelch diagnostics
+        switch (_this->squelchModes[_this->squelchModeId]) {
+        case SQUELCH_MODE_CTCSS_MUTE:
+            ImGui::TextUnformatted("Received Tone:");
+            ImGui::SameLine();
+            {
+                auto ctone = _this->ctcss.getCurrentTone();
+                auto dtone = _this->ctcssTones[_this->ctcssToneId];
+                if (ctone != dsp::noise_reduction::CTCSS_TONE_NONE) {
+                    if (dtone == dsp::noise_reduction::CTCSS_TONE_ANY || ctone == dtone) {
+                        ImGui::TextColored(ImVec4(0, 1, 0, 1), "%.1fHz", dsp::noise_reduction::CTCSS_TONES[_this->ctcss.getCurrentTone()]);
+                    }
+                    else {
+                        ImGui::TextColored(ImVec4(1, 0, 0, 1), "%.1fHz", dsp::noise_reduction::CTCSS_TONES[_this->ctcss.getCurrentTone()]);
+                    }
+                }
+                else {
+                    ImGui::TextUnformatted("None");
+                }
+            }
+            break;
+            
+        case SQUELCH_MODE_CTCSS_DECODE:
+            ImGui::TextUnformatted("Received Tone:");
+            ImGui::SameLine();
+            {
+                auto ctone = _this->ctcss.getCurrentTone();
+                if (ctone != dsp::noise_reduction::CTCSS_TONE_NONE) {
+                    ImGui::TextColored(ImVec4(0, 1, 0, 1), "%.1fHz", dsp::noise_reduction::CTCSS_TONES[_this->ctcss.getCurrentTone()]);
+                }
+                else {
+                    ImGui::TextUnformatted("None");
+                }
+            }
+            break;
+        }
+
+        // Everything rarely touched lives in a collapsible "Advanced" section (state persisted)
+        // receiver gain (tuner AGC, gain, RTL AGC) of the selected source, so it is at
+        // hand where you listen; the source menu has the same settings
+        ImGui::Spacing();
+        ImGui::TextDisabled("Receiver (%s)", sigpath::sourceManager.getSelectedName().c_str());
+        sourcemenu::drawUpconverter();
+        if (sigpath::sourceManager.hasSelectedGainControls()) { sigpath::sourceManager.showSelectedGainControls(); }
+
+        ImGui::Spacing();
+        ImGui::SetNextItemOpen(_this->advancedOpen, ImGuiCond_Always);
+        bool advOpen = ImGui::TreeNodeEx(("Advanced##_radio_adv_" + _this->name).c_str(),
+                                         ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
+        if (advOpen != _this->advancedOpen) {
+            _this->advancedOpen = advOpen;
+            config.acquire();
+            config.conf[_this->name]["advancedOpen"] = advOpen;
+            config.release(true);
+        }
+        if (advOpen) { drawAdvanced(_this, menuWidth); }
+
+        if (!_this->enabled) { style::endDisabled(); }
+    }
+
+    // Rarely touched settings: snap, de-emphasis, noise blanker, IF NR, high pass and
+    // the demodulator's own options. Used by the sidebar "Advanced" section and the
+    // control bar's "More" popup.
+    static void drawAdvanced(RadioModule* _this, float menuWidth) {
+        // VFO snap interval
+        ImGui::LeftLabel("Snap Interval");
+        ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+        if (ImGui::InputInt(("##_radio_snap_" + _this->name).c_str(), &_this->snapInterval, 1, 100)) {
+            if (_this->snapInterval < 1) { _this->snapInterval = 1; }
+            _this->vfo->setSnapInterval(_this->snapInterval);
+            config.acquire();
+            config.conf[_this->name][_this->selectedDemod->getName()]["snapInterval"] = _this->snapInterval;
+            config.release(true);
+        }
+
+        // Deemphasis mode
+        if (_this->deempAllowed) {
+            ImGui::LeftLabel("De-emphasis");
+            ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
+            if (ImGui::Combo(("##_radio_wfm_deemp_" + _this->name).c_str(), &_this->deempId, _this->deempModes.txt)) {
+                _this->setDeemphasisMode(_this->deempModes[_this->deempId]);
             }
         }
 
@@ -334,45 +396,95 @@ private:
 
         // Demodulator specific menu
         _this->selectedDemod->showMenu();
+    }
 
-        // Display the squelch diagnostics
-        switch (_this->squelchModes[_this->squelchModeId]) {
-        case SQUELCH_MODE_CTCSS_MUTE:
-            ImGui::TextUnformatted("Received Tone:");
-            ImGui::SameLine();
-            {
-                auto ctone = _this->ctcss.getCurrentTone();
-                auto dtone = _this->ctcssTones[_this->ctcssToneId];
-                if (ctone != dsp::noise_reduction::CTCSS_TONE_NONE) {
-                    if (dtone == dsp::noise_reduction::CTCSS_TONE_ANY || ctone == dtone) {
-                        ImGui::TextColored(ImVec4(0, 1, 0, 1), "%.1fHz", dsp::noise_reduction::CTCSS_TONES[_this->ctcss.getCurrentTone()]);
-                    }
-                    else {
-                        ImGui::TextColored(ImVec4(1, 0, 0, 1), "%.1fHz", dsp::noise_reduction::CTCSS_TONES[_this->ctcss.getCurrentTone()]);
-                    }
-                }
-                else {
-                    ImGui::TextUnformatted("None");
-                }
+    // CR34L: one row in the control bar: mode buttons, bandwidth, squelch, "More"
+    static void toolbarHandler(void* ctx) {
+        RadioModule* _this = (RadioModule*)ctx;
+        if (!_this->enabled) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("disabled");
+            return;
+        }
+        ImGuiStyle& st = ImGui::GetStyle();
+        const float sc = style::uiScale;
+
+        // modes
+        static const char* modeNames[8] = { "NFM", "AM", "USB", "LSB", "WFM", "DSB", "CW", "RAW" };
+        static const int modeIds[8] = { RADIO_DEMOD_NFM, RADIO_DEMOD_AM, RADIO_DEMOD_USB, RADIO_DEMOD_LSB,
+                                        RADIO_DEMOD_WFM, RADIO_DEMOD_DSB, RADIO_DEMOD_CW, RADIO_DEMOD_RAW };
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f * sc, st.ItemSpacing.y));
+        for (int i = 0; i < 8; i++) {
+            if (i) { ImGui::SameLine(); }
+            bool active = (_this->selectedDemodID == modeIds[i]);
+            if (active) {
+                ImGui::PushStyleColor(ImGuiCol_Button, st.Colors[ImGuiCol_SliderGrab]);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, st.Colors[ImGuiCol_SliderGrabActive]);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive, st.Colors[ImGuiCol_SliderGrabActive]);
             }
-            break;
-            
-        case SQUELCH_MODE_CTCSS_DECODE:
-            ImGui::TextUnformatted("Received Tone:");
-            ImGui::SameLine();
-            {
-                auto ctone = _this->ctcss.getCurrentTone();
-                if (ctone != dsp::noise_reduction::CTCSS_TONE_NONE) {
-                    ImGui::TextColored(ImVec4(0, 1, 0, 1), "%.1fHz", dsp::noise_reduction::CTCSS_TONES[_this->ctcss.getCurrentTone()]);
-                }
-                else {
-                    ImGui::TextUnformatted("None");
-                }
+            if (ImGui::Button((std::string(modeNames[i]) + "##_radio_tb_mode_" + _this->name).c_str(), ImVec2(44.0f * sc, 0)) && !active) {
+                _this->selectDemodByID((DemodID)modeIds[i]);
             }
-            break;
+            if (active) { ImGui::PopStyleColor(3); }
+        }
+        ImGui::PopStyleVar();
+
+        // bandwidth
+        if (!_this->bandwidthLocked) {
+            ImGui::SameLine(0, 14.0f * sc);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("BW");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(150.0f * sc);
+            if (ImGui::InputFloat(("##_radio_tb_bw_" + _this->name).c_str(), &_this->bandwidth, 100, 1000, "%.0f Hz")) {
+                _this->bandwidth = std::clamp<float>(_this->bandwidth, _this->minBandwidth, _this->maxBandwidth);
+                _this->setBandwidth(_this->bandwidth);
+            }
         }
 
-        if (!_this->enabled) { style::endDisabled(); }
+        // squelch
+        if (_this->squelchAllowed) {
+            ImGui::SameLine(0, 14.0f * sc);
+            ImGui::AlignTextToFramePadding();
+            const bool sqOpen = _this->squelchOpen();
+            ImGui::TextColored(_this->squelchModes[_this->squelchModeId] == SQUELCH_MODE_OFF ? ImGui::GetStyleColorVec4(ImGuiCol_Text)
+                               : sqOpen ? ImVec4(0.35f, 0.9f, 0.45f, 1.0f) : ImVec4(1.0f, 0.62f, 0.2f, 1.0f), "SQL");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(95.0f * sc);
+            if (ImGui::Combo(("##_radio_tb_sql_mode_" + _this->name).c_str(), &_this->squelchModeId, _this->squelchModes.txt)) {
+                _this->setSquelchMode(_this->squelchModes[_this->squelchModeId]);
+            }
+            int sqm = _this->squelchModes[_this->squelchModeId];
+            if (sqm == SQUELCH_MODE_POWER) {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(220.0f * sc);
+                _this->squelchSlider(("##_radio_tb_sql_lvl_" + _this->name).c_str(), "%.1f dB");
+                ImGui::SameLine();
+                if (ImGui::Button(("Set##_radio_tb_sql_set_" + _this->name).c_str())) {
+                    _this->setSquelchLevel(_this->powerSquelch.getLevel() - 2.0f);
+                }
+                if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Set the squelch to the level right now (2 dB below it)"); }
+            }
+            else if (sqm == SQUELCH_MODE_CTCSS_MUTE) {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(100.0f * sc);
+                if (ImGui::Combo(("##_radio_tb_ctcss_" + _this->name).c_str(), &_this->ctcssToneId, _this->ctcssTones.txt)) {
+                    _this->setCTCSSTone(_this->ctcssTones[_this->ctcssToneId]);
+                }
+            }
+        }
+
+        // everything else in a popup
+        ImGui::SameLine(0, 14.0f * sc);
+        if (ImGui::Button(("More...##_radio_tb_more_" + _this->name).c_str())) {
+            ImGui::OpenPopup(("##_radio_tb_more_pop_" + _this->name).c_str());
+        }
+        if (ImGui::BeginPopup(("##_radio_tb_more_pop_" + _this->name).c_str())) {
+            ImGui::TextDisabled("%s - advanced", _this->name.c_str());
+            ImGui::Separator();
+            drawAdvanced(_this, 320.0f * sc);
+            ImGui::EndPopup();
+        }
     }
 
     demod::Demodulator* instantiateDemod(DemodID id) {
@@ -667,7 +779,9 @@ private:
         config.release(true);
     }
 
-    void setSquelchMode(SquelchMode mode) {
+    // save = false: set by another module (the scanner opens and shuts the squelch
+    // itself); that must not overwrite the level the user set and saved
+    void setSquelchMode(SquelchMode mode, bool save = true) {
         squelchModeId = squelchModes.valueId(mode);
         if (!selectedDemod) { return; }
 
@@ -711,20 +825,48 @@ private:
         }
 
         // Save config
+        if (!save) { return; }
         config.acquire();
         config.conf[name][selectedDemod->getName()]["squelchMode"] = squelchModes.key(squelchModeId);
         config.release(true);
     }
 
-    void setSquelchLevel(float level) {
+    void setSquelchLevel(float level, bool save = true) {
         squelchLevel = std::clamp<float>(level, MIN_SQUELCH, MAX_SQUELCH);
         powerSquelch.setLevel(squelchLevel);
-        if (!selectedDemod) { return; }
+        if (!selectedDemod || !save) { return; }
 
         // Save config
         config.acquire();
         config.conf[name][selectedDemod->getName()]["squelchLevel"] = squelchLevel;
         config.release(true);
+    }
+
+    // CR34L: squelch open right now (power mode: measured level at or above the setting)
+    bool squelchOpen() {
+        if (squelchModes[squelchModeId] != SQUELCH_MODE_POWER) { return true; }
+        return powerSquelch.getLevel() >= squelchLevel;
+    }
+
+    // CR34L: the squelch slider stands out: the live signal level fills it (green when
+    // the squelch is open, orange when shut), the grab is the threshold
+    void squelchSlider(const char* id, const char* fmt) {
+        const bool open = squelchOpen();
+        ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImVec4(1.0f, 0.75f, 0.2f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(1.0f, 0.85f, 0.45f, 1.0f));
+        if (ImGui::SliderFloat(id, &squelchLevel, MIN_SQUELCH, MAX_SQUELCH, fmt)) { setSquelchLevel(squelchLevel); }
+        ImGui::PopStyleColor(2);
+        const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+        const float lvl = std::clamp<float>(powerSquelch.getLevel(), MIN_SQUELCH, MAX_SQUELCH);
+        const float fx = a.x + (b.x - a.x) * (lvl - MIN_SQUELCH) / (MAX_SQUELCH - MIN_SQUELCH);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImU32 c = open ? IM_COL32(90, 230, 115, 255) : IM_COL32(255, 160, 50, 255);
+        dl->AddRectFilled(a, ImVec2(fx, b.y), (c & 0x00FFFFFF) | (60u << 24), ImGui::GetStyle().FrameRounding);
+        dl->AddRect(a, b, (c & 0x00FFFFFF) | (190u << 24), ImGui::GetStyle().FrameRounding, 0, 1.5f);
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Squelch: audio is muted below this level. Signal now %.1f dB (%s).\nRauschsperre: unter diesem Pegel ist der Ton stumm. Signal jetzt %.1f dB (%s).",
+                              powerSquelch.getLevel(), open ? "open" : "shut", powerSquelch.getLevel(), open ? "offen" : "zu");
+        }
     }
 
     void setCTCSSTone(dsp::noise_reduction::CTCSSTone tone) {
@@ -820,7 +962,7 @@ private:
         }
         else if (code == RADIO_IFACE_CMD_SET_SQUELCH_MODE && in && _this->enabled) {
             SquelchMode* _in = (SquelchMode*)in;
-            _this->setSquelchMode(*_in);
+            _this->setSquelchMode(*_in, false);
         }
         else if (code == RADIO_IFACE_CMD_GET_SQUELCH_LEVEL && out) {
             float* _out = (float*)out;
@@ -828,7 +970,7 @@ private:
         }
         else if (code == RADIO_IFACE_CMD_SET_SQUELCH_LEVEL && in && _this->enabled) {
             float* _in = (float*)in;
-            _this->setSquelchLevel(*_in);
+            _this->setSquelchLevel(*_in, false);
         }
         else if (code == RADIO_IFACE_CMD_GET_CTCSS_TONE && out) {
             dsp::noise_reduction::CTCSSTone* _out = (dsp::noise_reduction::CTCSSTone*)out;
@@ -924,4 +1066,5 @@ private:
     const double MAX_SQUELCH = 0.0;
 
     bool enabled = true;
+    bool advancedOpen = false;
 };

@@ -1,4 +1,5 @@
 #pragma once
+#include <deque>
 #include <vector>
 #include <mutex>
 #include <gui/widgets/bandplan.h>
@@ -327,5 +328,32 @@ namespace ImGui {
         ImVec2 mouseDownPos;
 
         ImVec2 lastMousePos;
+
+        // CR34L: overlays on the waterfall image. Members are appended at the end of
+        // the class on purpose: modules built against the older header access the
+        // fields above by offset.
+    public:
+        struct WaterfallOverlayArgs {
+            ImVec2 min;     // waterfall image rectangle
+            ImVec2 max;
+            double lowFreq; // frequency at min.x / max.x
+            double highFreq;
+            double freqToPixelRatio;
+            ImGuiWindow* window;
+        };
+        // emitted after the waterfall, VFOs and band plan are drawn (UI thread)
+        Event<WaterfallOverlayArgs> onWaterfallOverlay;
+
+        // steady clock in seconds, the time base of the functions below
+        static double nowSec();
+        // y of the waterfall row that was pushed at time t; false if t is older than
+        // the visible history or the waterfall is hidden
+        bool waterfallTimeToY(double t, float& y);
+        // time at which the row at screen y was pushed; < 0 if there is none
+        double waterfallYToTime(float y);
+
+    private:
+        std::deque<double> wfLineTimes; // push time per waterfall row, newest first
+        ImVec2 wfOverlayMin, wfOverlayMax;
     };
 };

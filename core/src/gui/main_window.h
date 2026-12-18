@@ -16,6 +16,7 @@ class MainWindow {
 public:
     void init();
     void draw();
+    void drawStatusBar(float h);
     void setViewBandwidthSlider(float bandwidth);
     bool sdrIsRunning();
     void setFirstMenuRender();
@@ -28,6 +29,7 @@ public:
 
     void setPlayState(bool _playing);
     bool isPlaying();
+    int getTuningMode() { return tuningMode; }
 
     bool lockWaterfallControls = false;
     bool playButtonLocked = false;

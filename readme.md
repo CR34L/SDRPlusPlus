@@ -1,4 +1,4 @@
-# SDR++ – CR34L fork
+# SDR++ by Alexandre Rouma – CR34L Build for MacOS Silicon
 
 > This is a personal fork of [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus) by Alexandre Rouma,
 > tuned for an RTL-SDR stick on macOS (Apple Silicon), with a band scanner.
@@ -8,6 +8,8 @@
 ## What's different (English)
 
 ### Band scanner (Scanner menu, shown by default)
+<img src="wiki/scanner.png" width="100%">
+
 - **Band**: pick one of the built-in bands or a custom range. The bands are the same as in
   the CR34L UV-K5 firmware, limited to what an RTL-SDR receives: 11m CB, 10m, 6m, 4m, BOS 4m,
   FM broadcast, NAV, AIR (8.33 kHz raster), Weather SAT, 2m, Freenet, Marine, BOS 2m, MIL air,
@@ -19,8 +21,15 @@
 - **Level = squelch**: while scanning and when stopped, the level decides what you hear. Below it the audio is
   muted, above it the signal opens. A live readout shows signal, noise and OPEN/muted. **Noise** (behind the slider) takes the noise on the tuned
   channel as the level (+3 dB).
-- **Resume**: *After time* (scan on after N seconds, even if a carrier is still there) or
-  *After silence* (stay while the signal lasts). A signal just left is skipped until the next pass.
+- **Catches every new conversation**: the scanner watches every channel in view, not only the
+  one it is on. *Minimum time per signal* (default 5 s): it stays at least this long. After that, a
+  new transmission anywhere in view takes over at once; otherwise it scans on as soon as the signal
+  has ended plus *Wait after the signal ends* (default 3 s, so the answer is heard too).
+- **Ignore steady signals after** (default 60 s): a channel on air longer than this without a pause
+  (carrier, beacon, interference) is skipped until it goes quiet. 0 = off.
+- A signal just left is skipped until the next pass.
+- **Radar icon** in the menu header: still when idle, a rotating sweep while scanning, plus a
+  pulse ring while on a signal.
 - **Stop** stays on what you heard: if the scan moved on in the last 5 s, it tunes back there.
   Tuning by hand (click in the waterfall, frequency display, mouse wheel) also stops the scan.
 - Big player-style buttons: `<<` | play / stop | `>>`.
@@ -35,7 +44,28 @@
   marks them with a red *blocked* badge, and the signal just left with a grey *skipped* badge.
 - Settings, blocklist and band are saved in `scanner_config.json`.
 
+### Auto Tune (menu "Auto Tune", checkbox in the control bar)
+- Tunes a VFO to every new transmission in the spectrum window and stays there for at least the
+  minimum time. Made for voice on open bands (amateur radio, PMR, airband): every new conversation
+  is caught. Steady signals (carriers, beacons, and anything already on air when it starts) are
+  ignored; VFOs never share a signal.
+- **Trigger level** in dB over the noise, with **Auto**: measures the noise now and sets the level
+  just above its peaks. A live line shows "Noise now X dB -> tunes to signals above Y dB".
+- **Minimum time per signal**, **Wait after the signal ends**, **Ignore steady signals after**,
+  **Signal width** (from / to in kHz; narrower spikes and wider noise or data are skipped).
+  *More*: AFC (follow the signal) and rounding to a channel raster.
+- Shown everywhere: animated radar icon in the menu header, *TUNED* / *AUTO* badge on the VFO,
+  state in the status bar.
+- **Scanner and Auto Tune together**: while the scanner runs it owns the VFO; Auto Tune pauses
+  ("paused, Scanner is scanning") and goes on by itself when the scanner stops.
+- Settings are saved per VFO.
+
 ### Signal Analysis (module "Signal Analysis")
+
+<img src="wiki/signal_analysis.png" width="100%">
+
+<img src="wiki/signal_analysis_captures.png" width="320" align="right">
+
 - Guesses the modulation of the signal on the selected VFO from the spectrum (occupied
   bandwidth, carrier, position): NFM, WFM, AM, USB/LSB, CW. A rule of thumb, not a decoder.
 - Quick select buttons for the demodulator: blue = in use, green = suggestion. A click switches
@@ -122,6 +152,16 @@
 - TLEs are cached and auto-refreshed; press **Refresh TLEs** to force an update.
 
 ### RTL-SDR and general
+- **Volume and squelch stand out**: the volume slider fills up to its value and shows the percentage.
+  The squelch slider shows the live signal level inside it; border and *SQL* turn green when the
+  squelch is open, orange when shut. The squelch level set by hand is kept over a restart (the
+  scanner's own opening and shutting is no longer saved as your level).
+- **Receiver gain in the Radio panel**: Tuner AGC, RTL AGC and Gain of the selected source are shown
+  under the squelch, so they are at hand where you listen.
+- **Status bar** at the bottom: source, sample rate, running / stopped, Auto Tune state, CPU load.
+- **Signal names in the waterfall**: every capture of Signal Analysis carries the same name as in
+  its list ("Carrier / CW", "OOK/ASK", decoded text, ...). A signal on air now gets a pulsing box
+  from its start, with the name that frequency had last time.
 - New RTL-SDR devices start at full gain (0 dB was silence); RTL AGC, Bias-T and Offset Tuning
   off, IQ correction on.
 - Offset Tuning is only shown for E4000 tuners; Invert IQ is hidden for the RTL-SDR.
@@ -146,6 +186,8 @@ open SDR++.app
 ## Was ist anders (Deutsch)
 
 ### Band-Scanner (Menü „Scanner“, standardmäßig eingeblendet)
+<img src="wiki/scanner.png" width="100%">
+
 - **Band**: eines der eingebauten Bänder oder ein eigener Bereich. Die Bänder entsprechen der
   CR34L-UV-K5-Firmware, soweit ein RTL-SDR sie empfängt: 11m CB, 10m, 6m, 4m, BOS 4m, UKW-Rundfunk,
   NAV, AIR (8,33-kHz-Raster), Wettersatelliten, 2m, Freenet, Seefunk, BOS 2m, MIL-Flugfunk, TETRA,
@@ -158,9 +200,15 @@ open SDR++.app
 - **Level = Rauschsperre**: Beim Scannen und im Stand entscheidet der Pegel, was du hörst. Darunter ist der Ton
   stumm, darüber öffnet das Signal. Eine Live-Anzeige zeigt Signal, Rauschen und OPEN/muted. **Noise** (hinter dem Regler) nimmt das Rauschen auf dem
   eingestellten Kanal als Pegel (+3 dB).
-- **Resume**: *After time* (nach N Sekunden weiter, auch wenn ein Träger noch da ist) oder
-  *After silence* (bleiben, solange das Signal da ist). Ein gerade verlassenes Signal wird bis zum
-  nächsten Durchlauf übersprungen.
+- **Verpasst keine neue Unterhaltung**: Der Scanner beobachtet alle Kanäle im Bild, nicht nur den,
+  auf dem er steht. *Minimum time per signal* (Standard 5 s): So lange bleibt er mindestens. Danach
+  übernimmt sofort eine neue Sendung irgendwo im Bild; sonst scannt er weiter, sobald das Signal
+  vorbei ist plus *Wait after the signal ends* (Standard 3 s, damit auch die Antwort zu hören ist).
+- **Ignore steady signals after** (Standard 60 s): Ein Kanal, der länger ohne Pause sendet (Träger,
+  Bake, Störer), wird übersprungen, bis er verstummt. 0 = aus.
+- Ein gerade verlassenes Signal wird bis zum nächsten Durchlauf übersprungen.
+- **Radar-Icon** im Menükopf: ruhig im Stand, kreisender Zeiger beim Scannen, dazu ein pulsierender
+  Ring, solange er auf einem Signal steht.
 - **Stop** bleibt auf dem Gehörten: Ist der Scan in den letzten 5 s weitergelaufen, springt er
   dorthin zurück. Auch Abstimmen von Hand (Klick in den Wasserfall, Frequenzanzeige, Mausrad)
   stoppt den Scan.
@@ -177,7 +225,28 @@ open SDR++.app
   grauen *skipped*.
 - Einstellungen, Sperrliste und Band werden in `scanner_config.json` gespeichert.
 
+### Auto Tune (Menü „Auto Tune“, Häkchen in der Steuerleiste)
+- Stimmt einen VFO auf jede neue Aussendung im Spektrumfenster ab und bleibt mindestens die
+  Mindestzeit dort. Gedacht für Sprechfunk auf offenen Bändern (Amateurfunk, PMR, Flugfunk): Jede
+  neue Unterhaltung wird mitgenommen. Dauersignale (Träger, Baken und alles, was beim Einschalten
+  schon sendet) werden ignoriert; zwei VFOs teilen sich nie ein Signal.
+- **Trigger level** in dB über dem Rauschen, mit **Auto**: misst jetzt das Rauschen und legt den
+  Pegel knapp über dessen Spitzen. Eine Live-Zeile zeigt „Noise now X dB -> tunes to signals above Y dB“.
+- **Minimum time per signal**, **Wait after the signal ends**, **Ignore steady signals after**,
+  **Signal width** (von / bis in kHz; schmalere Spitzen und breiteres Rauschen oder Daten werden
+  übersprungen). *More*: AFC (dem Signal folgen) und Runden auf ein Kanalraster.
+- Überall sichtbar: animiertes Radar-Icon im Menükopf, Badge *TUNED* / *AUTO* am VFO, Zustand in
+  der Statusleiste.
+- **Scanner und Auto Tune zusammen**: Solange der Scanner läuft, gehört ihm der VFO; Auto Tune
+  pausiert („paused, Scanner is scanning“) und macht von selbst weiter, wenn der Scanner stoppt.
+- Einstellungen werden je VFO gespeichert.
+
 ### Signal-Analyse (Modul „Signal Analysis“)
+
+<img src="wiki/signal_analysis.png" width="100%">
+
+<img src="wiki/signal_analysis_captures.png" width="320" align="right">
+
 - Schätzt aus dem Spektrum die Modulation des Signals auf dem gewählten VFO (belegte Bandbreite,
   Träger, Lage): NFM, WFM, AM, USB/LSB, CW. Eine Faustregel, kein Decoder.
 - Schnellwahl-Buttons für den Demodulator: blau = aktiv, grün = Vorschlag. Ein Klick schaltet um
@@ -267,6 +336,17 @@ open SDR++.app
 - TLEs werden zwischengespeichert und automatisch erneuert; **Refresh TLEs** erzwingt ein Update.
 
 ### RTL-SDR und Allgemeines
+- **Lautstärke und Rauschsperre hervorgehoben**: Der Lautstärkeregler ist bis zum Wert gefüllt und
+  zeigt die Prozent. Der Squelch-Regler zeigt den Signalpegel live im Regler; Rand und *SQL* werden
+  grün, wenn die Sperre offen ist, orange, wenn sie zu ist. Der von Hand gesetzte Squelch-Pegel bleibt
+  über einen Neustart erhalten (das Öffnen und Schließen durch den Scanner wird nicht mehr als dein
+  Pegel gespeichert).
+- **Empfänger-Verstärkung im Radio-Panel**: Tuner AGC, RTL AGC und Gain der gewählten Quelle stehen
+  unter der Rauschsperre, also dort, wo du zuhörst.
+- **Statusleiste** unten: Quelle, Abtastrate, läuft / gestoppt, Zustand von Auto Tune, CPU-Last.
+- **Signalnamen im Wasserfall**: Jede Aufnahme der Signal-Analyse trägt denselben Namen wie in ihrer
+  Liste („Carrier / CW“, „OOK/ASK“, dekodierter Text, …). Ein Signal, das gerade sendet, bekommt
+  einen pulsierenden Kasten ab seinem Beginn, mit dem Namen, den die Frequenz zuletzt hatte.
 - Neue RTL-SDR-Geräte starten mit voller Verstärkung (0 dB war Stille); RTL AGC, Bias-T und
   Offset Tuning aus, IQ-Korrektur an.
 - Offset Tuning erscheint nur bei E4000-Tunern; Invert IQ ist beim RTL-SDR ausgeblendet.

@@ -59,6 +59,24 @@ void SourceManager::selectSource(std::string name) {
     // Set server input here
 }
 
+void SourceManager::registerGainControls(std::string name, void (*handler)(void* ctx), void* ctx) {
+    gainControls[name] = { handler, ctx };
+}
+
+void SourceManager::unregisterGainControls(std::string name) {
+    gainControls.erase(name);
+}
+
+bool SourceManager::hasSelectedGainControls() {
+    return gainControls.find(selectedName) != gainControls.end();
+}
+
+void SourceManager::showSelectedGainControls() {
+    auto it = gainControls.find(selectedName);
+    if (it == gainControls.end()) { return; }
+    it->second.handler(it->second.ctx);
+}
+
 void SourceManager::showSelectedMenu() {
     if (selectedHandler == NULL) {
         return;

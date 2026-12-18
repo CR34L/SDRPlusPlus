@@ -9,6 +9,9 @@ public:
     void init();
     void draw();
     void setFrequency(int64_t freq);
+    // Store the selected VFO's frequency (with its mode/bandwidth) in the frequency manager
+    void addBookmark();
+    bool canBookmark();
 
     uint64_t frequency;
     bool frequencyChanged = false;
@@ -24,11 +27,13 @@ private:
     void incrementDigit(int i);
     void decrementDigit(int i);
     void moveCursorToDigit(int i);
+    void drawContextMenu();
 
     ImVec2 widgetPos;
     ImVec2 lastWidgetPos;
 
     int digits[12];
+    int ctxDigit = -1; // digit the context menu was opened on
     ImVec2 digitBottomMins[12];
     ImVec2 digitTopMins[12];
     ImVec2 digitBottomMaxs[12];
