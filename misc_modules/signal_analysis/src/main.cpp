@@ -505,7 +505,47 @@ private:
     static void drawCaptures(ImGui::WaterFall::FFTRedrawArgs args, void* ctx) {
         SignalAnalysisModule* _this = (SignalAnalysisModule*)ctx;
         if (!_this->enabled) { return; }
+        _this->updateVfoSnapshot();
         _this->drawMarks(args);
+    }
+
+    // GUI thread only: the selected VFO, the VFO list and the radio module are changed
+    // here (scanner, auto tune, user), so the worker thread must never read them itself.
+    // It gets this copy, taken once per frame.
+    void updateVfoSnapshot() {
+        std::string v;
+        const bool radio = radioVfo(v);
+        const double f = vfoFreq();
+        {
+            std::lock_guard<std::mutex> lck(snapMtx);
+            snapVfo = v;
+            snapRadio = radio;
+            snapFreq = f;
+            snapTime = ImGui::WaterFall::nowSec();
+        }
+        applyRememberedMode(v, radio, f);
+    }
+
+    // landed somewhere else: remembered demodulator on, or the previous one back (GUI thread)
+    void applyRememberedMode(const std::string& vfo, bool radio, double f) {
+        if (!radio || !gui::mainWindow.isPlaying()) { return; }
+        if (fabs(f - lastFreq) <= 1.0) { return; }
+        lastFreq = f;
+        int cur = -1;
+        core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_MODE, NULL, &cur);
+        std::lock_guard<std::mutex> lck(mtx);
+        int rm = remembered(f);
+        if (rm >= 0) {
+            if (!overrideActive) {
+                savedMode = cur;
+                overrideActive = true;
+            }
+            if (rm != cur) { setMode(rm); }
+        }
+        else if (overrideActive) {
+            overrideActive = false;
+            if (savedMode >= 0 && savedMode != cur) { setMode(savedMode); }
+        }
     }
 
     // a small triangle on top of the spectrum for each capture of the last 30 s
@@ -1777,9 +1817,14 @@ private:
         while (run) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             iqFs = sigpath::iqFrontEnd.getEffectiveSamplerate();
-            std::string vfo;
-            if (!enabled || !gui::mainWindow.isPlaying() || !radioVfo(vfo)) { continue; }
-            const double f = vfoFreq();
+            if (!enabled || !gui::mainWindow.isPlaying()) { continue; }
+            double f;
+            {
+                // VFO state comes from the GUI thread (updateVfoSnapshot), never read it here
+                std::lock_guard<std::mutex> lck(snapMtx);
+                if (!snapRadio || ImGui::WaterFall::nowSec() - snapTime > 1.0) { continue; }
+                f = snapFreq;
+            }
 
             // full-resolution FFT; no other waterfall lock may be held here
             if (gui::waterfall.copyRawFFT(rawBuf)) {
@@ -1794,25 +1839,6 @@ private:
                 // the signal sits somewhere around the tuned frequency: centre the
                 // capture on the middle of its occupied band
                 digitalStep(r, r.signal ? r.center : f);
-            }
-
-            // landed somewhere else: remembered demodulator on, or the previous one back
-            if (fabs(f - lastFreq) <= 1.0) { continue; }
-            lastFreq = f;
-            int cur = -1;
-            core::modComManager.callInterface(vfo, RADIO_IFACE_CMD_GET_MODE, NULL, &cur);
-            std::lock_guard<std::mutex> lck(mtx);
-            int rm = remembered(f);
-            if (rm >= 0) {
-                if (!overrideActive) {
-                    savedMode = cur;
-                    overrideActive = true;
-                }
-                if (rm != cur) { setMode(rm); }
-            }
-            else if (overrideActive) {
-                overrideActive = false;
-                if (savedMode >= 0 && savedMode != cur) { setMode(savedMode); }
             }
         }
     }
@@ -1923,6 +1949,11 @@ private:
     std::atomic<pid_t> playPid{ 0 };
     std::vector<double> ignoreList;
     EventHandler<ImGui::WaterFall::FFTRedrawArgs> wfHandler;
+    std::mutex snapMtx;          // guards the VFO snapshot below
+    std::string snapVfo;
+    bool snapRadio = false;
+    double snapFreq = 0.0;
+    double snapTime = 0.0;
     EventHandler<ImGui::WaterFall::WaterfallOverlayArgs> ovHandler;
     EventHandler<ImGui::WaterFall::InputHandlerArgs> inHandler;
     std::string capPanelId, idPanelId;
