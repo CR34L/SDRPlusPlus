@@ -146,28 +146,28 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["menuElements"] = json::array();
 
     defConfig["menuElements"][0]["name"] = "Source";
-    defConfig["menuElements"][0]["open"] = true;
+    defConfig["menuElements"][0]["open"] = false;
 
     defConfig["menuElements"][1]["name"] = "Radio";
-    defConfig["menuElements"][1]["open"] = true;
+    defConfig["menuElements"][1]["open"] = false;
 
     defConfig["menuElements"][2]["name"] = "Recorder";
-    defConfig["menuElements"][2]["open"] = true;
+    defConfig["menuElements"][2]["open"] = false;
 
     defConfig["menuElements"][3]["name"] = "Sinks";
-    defConfig["menuElements"][3]["open"] = true;
+    defConfig["menuElements"][3]["open"] = false;
 
     defConfig["menuElements"][4]["name"] = "Frequency Manager";
-    defConfig["menuElements"][4]["open"] = true;
+    defConfig["menuElements"][4]["open"] = false;
 
     defConfig["menuElements"][5]["name"] = "VFO Color";
-    defConfig["menuElements"][5]["open"] = true;
+    defConfig["menuElements"][5]["open"] = false;
 
     defConfig["menuElements"][6]["name"] = "Band Plan";
-    defConfig["menuElements"][6]["open"] = true;
+    defConfig["menuElements"][6]["open"] = false;
 
     defConfig["menuElements"][7]["name"] = "Display";
-    defConfig["menuElements"][7]["open"] = true;
+    defConfig["menuElements"][7]["open"] = false;
 
     defConfig["menuWidth"] = 300;
     defConfig["menuTab"] = 0;
@@ -236,12 +236,18 @@ int sdrpp_main(int argc, char* argv[]) {
     // defConfig["moduleInstances"]["Rigctl Client"] = "rigctl_client";
     // TODO: Enable rigctl_client when ready
     defConfig["moduleInstances"]["Scanner"] = "scanner";  // band scanner (this fork)
-    defConfig["moduleInstances"]["Signal Analysis"] = "signal_analysis";  // modulation guess (this fork)
-    defConfig["moduleInstances"]["TETRA Demodulator"] = "tetra_demodulator";  // TETRA decoder (this fork)
-    defConfig["moduleInstances"]["Satellite Imagery"] = "sat_imagery";  // public weather imagery viewer (this fork)
-    defConfig["moduleInstances"]["Satellite Predictor"] = "sat_predict";  // weather-sat pass predictor (this fork)
-    defConfig["moduleInstances"]["APT Decoder"] = "apt_decoder";  // NOAA APT image decoder (this fork)
-    defConfig["moduleInstances"]["Meteor Demodulator"] = "meteor_demodulator";  // Meteor LRPT demod -> .s file (this fork)
+    defConfig["moduleInstances"]["Signal Analysis"]["module"] = "signal_analysis";  // modulation guess (this fork)
+    defConfig["moduleInstances"]["Signal Analysis"]["enabled"] = false;
+    defConfig["moduleInstances"]["TETRA Demodulator"]["module"] = "tetra_demodulator";  // TETRA decoder (this fork)
+    defConfig["moduleInstances"]["TETRA Demodulator"]["enabled"] = false;
+    defConfig["moduleInstances"]["Satellite Imagery"]["module"] = "sat_imagery";  // public weather imagery viewer (this fork)
+    defConfig["moduleInstances"]["Satellite Imagery"]["enabled"] = false;
+    defConfig["moduleInstances"]["Satellite Predictor"]["module"] = "sat_predict";  // weather-sat pass predictor (this fork)
+    defConfig["moduleInstances"]["Satellite Predictor"]["enabled"] = false;
+    defConfig["moduleInstances"]["APT Decoder"]["module"] = "apt_decoder";  // NOAA APT image decoder (this fork)
+    defConfig["moduleInstances"]["APT Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["Meteor Demodulator"]["module"] = "meteor_demodulator";  // Meteor LRPT demod -> .s file (this fork)
+    defConfig["moduleInstances"]["Meteor Demodulator"]["enabled"] = false;
     // CR34L: decoders, off by default; Signal Analysis switches them on to identify a signal
     defConfig["moduleInstances"]["APRS Decoder"]["module"] = "aprs_decoder";
     defConfig["moduleInstances"]["APRS Decoder"]["enabled"] = false;

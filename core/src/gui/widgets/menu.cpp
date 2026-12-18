@@ -463,7 +463,7 @@ void Menu::registerEntry(std::string name, void (*drawHandler)(void* ctx), void*
     if (!isInOrderList(name)) {
         MenuOption_t opt;
         opt.name = name;
-        opt.open = true;
+        opt.open = false; // new panels start collapsed
         order.push_back(opt);
     }
 }
