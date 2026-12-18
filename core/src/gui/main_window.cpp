@@ -7,6 +7,7 @@
 #include <complex>
 #include <gui/widgets/waterfall.h>
 #include <gui/widgets/frequency_select.h>
+#include <gui/widgets/jog_dial.h>
 #include <signal_path/iq_frontend.h>
 #include <gui/icons.h>
 #include <gui/widgets/bandplan.h>
@@ -183,6 +184,7 @@ void MainWindow::init() {
     }
     core::configManager.release(cbChanged);
 
+    jogdial::init();
     gui::menu.registerEntry("Source", sourcemenu::draw, NULL);
     gui::menu.registerEntry("Sinks", sinkmenu::draw, NULL);
     gui::menu.registerEntry("Band Plan", bandplanmenu::draw, NULL);
@@ -982,7 +984,7 @@ void MainWindow::draw() {
     }
 
     // Reset waterfall lock
-    lockWaterfallControls = showCredits;
+    lockWaterfallControls = showCredits || jogdial::capturesMouse();
 
     // CR34L: second bar with the selected VFO's controls
     ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x);
@@ -1251,6 +1253,12 @@ void MainWindow::draw() {
     drawStatusBar(statusH);
 
     ImGui::End();
+
+    // CR34L: tuning knob overlay, J toggles it
+    if (ImGui::IsKeyPressed(ImGuiKey_J, false) && !ImGui::GetIO().WantTextInput && !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeySuper) {
+        jogdial::toggle();
+    }
+    jogdial::draw();
 
     if (showCredits) {
         credits::show();

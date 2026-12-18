@@ -1,3 +1,4 @@
+#include <gui/widgets/jog_dial.h>
 #include <gui/menus/display.h>
 #include <imgui.h>
 #include <gui/smgui.h>
@@ -244,6 +245,13 @@ namespace displaymenu {
         }
         SmGui::Hint("Smaller text fits more into the sidebar on small screens (e.g. 13\" MacBook: 85-90 %). Takes effect after a restart.\n"
                     "Kleinere Schrift bringt mehr in die Seitenleiste auf kleinen Bildschirmen (z. B. 13\"-MacBook: 85-90 %). Wirkt nach einem Neustart.");
+
+        {
+            bool knob = jogdial::isShown();
+            if (ImGui::Checkbox("Tuning knob (J)##sdrpp_jog_dial", &knob)) { jogdial::setShown(knob); }
+            SmGui::Hint("Floating coarse/fine tuning knob like on a receiver. Turn it by dragging around it or with a two-finger swipe while pointing at it. Shortcut: J.\n"
+                        "Schwebender Abstimmknopf (grob/fein) wie am Funkgerät. Drehen durch Ziehen im Kreis oder Zwei-Finger-Wischen darüber. Taste: J.");
+        }
 
         ImGui::LeftLabel("Max UI Framerate");
         ImGui::FillWidth();
