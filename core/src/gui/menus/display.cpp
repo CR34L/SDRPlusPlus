@@ -20,6 +20,10 @@ namespace displaymenu {
     std::string colorMapAuthor = "";
     int selectedWindow = 0;
     int fftRate = 20;
+    int maxFps = 0;
+    int maxFpsId = 0;
+    const int maxFpsValues[] = { 0, 60, 30, 20 };
+    const char* maxFpsTxt = "Display rate\0" "60 fps\0" "30 fps\0" "20 fps\0";
     int fftSizeId = 0;
     int uiScaleId = 0;
     bool restartRequired = false;
@@ -88,6 +92,12 @@ namespace displaymenu {
 
         fftRate = core::configManager.conf["fftRate"];
         sigpath::iqFrontEnd.setFFTRate(fftRate);
+
+        maxFps = core::configManager.conf["maxFps"];
+        for (int i = 0; i < IM_ARRAYSIZE(maxFpsValues); i++) {
+            if (maxFpsValues[i] == maxFps) { maxFpsId = i; }
+        }
+        maxFps = maxFpsValues[maxFpsId];
 
         selectedWindow = std::clamp<int>((int)core::configManager.conf["fftWindow"], 0, (sizeof(fftWindowList) / sizeof(IQFrontEnd::FFTWindow)) - 1);
         sigpath::iqFrontEnd.setFFTWindow(fftWindowList[selectedWindow]);
@@ -217,6 +227,17 @@ namespace displaymenu {
             core::configManager.release(true);
             restartRequired = true;
         }
+
+        ImGui::LeftLabel("Max UI Framerate");
+        ImGui::FillWidth();
+        if (ImGui::Combo("##sdrpp_max_fps", &maxFpsId, maxFpsTxt)) {
+            maxFps = maxFpsValues[maxFpsId];
+            core::configManager.acquire();
+            core::configManager.conf["maxFps"] = maxFps;
+            core::configManager.release(true);
+        }
+        SmGui::Hint("Limits how often the screen is redrawn while receiving. Lower = less CPU/GPU load, heat and fan noise (useful on older Macs). Without a running source SDR++ redraws only on input, at most 10 times per second.\n"
+                    "Begrenzt, wie oft der Bildschirm beim Empfang neu gezeichnet wird. Weniger = weniger CPU-/GPU-Last, Wärme und Lüfter (sinnvoll auf älteren Macs). Ohne laufende Quelle zeichnet SDR++ nur bei Eingaben neu, höchstens 10-mal pro Sekunde.");
 
         ImGui::LeftLabel("FFT Framerate");
         ImGui::SetNextItemWidth(menuWidth - ImGui::GetCursorPosX());
