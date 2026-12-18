@@ -35,13 +35,14 @@ namespace jogdial {
         bool pressedOnUs = false;   // mouse went down on the window, still held
         bool anyPopup = false;      // one of our popups is open this frame
 
-        // circling with one finger on the touchpad (no click): the pointer moves in a
-        // circle around the knob. It only tunes after a quarter turn in one direction,
-        // so just passing over the knob changes nothing.
-        const float CIRCLE_ARM = (float)M_PI_2;
-        bool circleOn = false;
-        float circleLast = 0, circleArm = 0;
-        double circleMoveT = 0;
+        // circling with one finger on the touchpad (no click), anywhere on the screen:
+        // the pointer's direction of travel keeps turning. Straight or gently curved
+        // moves don't, so they never tune; it starts after ~225 degrees of circling.
+        const float CIRCLE_ARM = 1.25f * (float)M_PI;
+        bool circleHave = false, circleArmed = false;
+        float circleHeading = 0, circleArm = 0;
+        double circleMoveT = -10;
+        ImVec2 circleSeg(0, 0);
 
         void save() {
             core::configManager.acquire();
@@ -198,6 +199,52 @@ namespace jogdial {
         ImGui::PopID();
     }
 
+    static void circleReset() {
+        circleHave = circleArmed = false;
+        circleArm = 0;
+        circleSeg = ImVec2(0, 0);
+    }
+
+    // one-finger circles anywhere -> fine steps (runs while the knob is shown)
+    static void circleGesture() {
+        const ImGuiIO& io = ImGui::GetIO();
+        if (ImGui::IsAnyMouseDown() || !ImGui::IsMousePosValid() || io.WantTextInput) {
+            circleReset();
+            return;
+        }
+        const double now = ImGui::GetTime();
+        if (now - circleMoveT > 0.3) { circleReset(); }  // the finger rested
+        const ImVec2 d = io.MouseDelta;
+        if (d.x == 0 && d.y == 0) { return; }
+        circleMoveT = now;
+        circleSeg.x += d.x;
+        circleSeg.y += d.y;
+        const float minSeg = 4.0f * style::uiScale;
+        if (circleSeg.x * circleSeg.x + circleSeg.y * circleSeg.y < minSeg * minSeg) { return; }
+        const float h = atan2f(circleSeg.y, circleSeg.x);  // screen y is down: clockwise = increasing
+        circleSeg = ImVec2(0, 0);
+        if (!circleHave) {
+            circleHave = true;
+            circleHeading = h;
+            return;
+        }
+        float dh = h - circleHeading;
+        if (dh > (float)M_PI) { dh -= 2 * (float)M_PI; }
+        if (dh < -(float)M_PI) { dh += 2 * (float)M_PI; }
+        circleHeading = h;
+        if (fabsf(dh) > 1.2f) {  // a sharp corner: zigzag, not a circle
+            circleArmed = false;
+            circleArm = 0;
+            return;
+        }
+        if (!circleArmed) {
+            circleArm = (circleArm * dh < 0) ? dh : circleArm + dh;  // a change of direction starts over
+            if (fabsf(circleArm) >= CIRCLE_ARM) { circleArmed = true; }
+            return;
+        }
+        feed(fineAcc, dh / FINE_DETENT, false);
+    }
+
     void init() {
         core::configManager.acquire();
         auto& c = core::configManager.conf;
@@ -222,6 +269,7 @@ namespace jogdial {
 
     void draw() {
         if (!shown) { return; }
+        circleGesture();
         const float s = style::uiScale;
         const float R = 108.0f * s, r = 60.0f * s;
         const float W = 2 * R;  // content width
@@ -289,32 +337,6 @@ namespace jogdial {
         }
         if (!ImGui::IsItemActive()) { dragRing = 0; }
 
-        // circle gesture: pointer going round the knob without a button held
-        if (hov && !dragRing && !ImGui::IsAnyMouseDown() && dist > r * 0.25f) {
-            const float a = atan2f(m.y - c.y, m.x - c.x);
-            const double now = ImGui::GetTime();
-            if (!circleOn || now - circleMoveT > 0.4) {  // fresh start or the finger rested
-                circleOn = true;
-                circleArm = 0;
-                circleLast = a;
-                circleMoveT = now;
-            }
-            float da = a - circleLast;
-            if (da > (float)M_PI) { da -= 2 * (float)M_PI; }
-            if (da < -(float)M_PI) { da += 2 * (float)M_PI; }
-            circleLast = a;
-            if (da != 0) {
-                circleMoveT = now;
-                if (fabsf(circleArm) < CIRCLE_ARM) {
-                    // still arming: a change of direction starts over
-                    circleArm = (circleArm * da < 0) ? da : circleArm + da;
-                }
-                else if (overInner) { feed(fineAcc, da / FINE_DETENT, false); }
-                else { feed(coarseAcc, da / COARSE_DETENT, true); }
-            }
-        }
-        else { circleOn = false; }
-
         // scroll / two-finger swipe: up or right = up in frequency
         if (hov) {
             const ImGuiIO& io = ImGui::GetIO();
@@ -333,10 +355,10 @@ namespace jogdial {
         drawKnob(ImGui::GetWindowDrawList(), c, R, r, hotOuter, hotInner);
 
         // help only while the pointer rests, not while circling
-        if (hov && !dragRing && (!circleOn || ImGui::GetTime() - circleMoveT > 0.8)) {
+        if (hov && !dragRing && (!circleArmed || ImGui::GetTime() - circleMoveT > 0.8)) {
             ImGui::BeginTooltip();
             ImGui::TextUnformatted("Outer ring: coarse (channel raster)\nInner knob: fine\n\n"
-                                   "Turn: draw circles on it with one finger (no click),\ndrag around it, or swipe with two fingers.\n"
+                                   "Fine tuning: draw circles with one finger anywhere\non the screen (no click), clockwise = up.\nAlso: drag around the knob, or swipe with two fingers on it.\n"
                                    "Shift + scroll: the other ring.  Right-click: steps.");
             ImGui::EndTooltip();
         }

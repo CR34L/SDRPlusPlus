@@ -249,8 +249,8 @@ namespace displaymenu {
         {
             bool knob = jogdial::isShown();
             if (ImGui::Checkbox("Tuning knob (J)##sdrpp_jog_dial", &knob)) { jogdial::setShown(knob); }
-            SmGui::Hint("Floating coarse/fine tuning knob like on a receiver. Turn it by dragging around it or with a two-finger swipe while pointing at it. Shortcut: J.\n"
-                        "Schwebender Abstimmknopf (grob/fein) wie am Funkgerät. Drehen durch Ziehen im Kreis oder Zwei-Finger-Wischen darüber. Taste: J.");
+            SmGui::Hint("Floating coarse/fine tuning knob like on a receiver. While it is shown, circling with one finger anywhere on the touchpad fine-tunes (clockwise = up). Also: drag around it, or two-finger swipe on it. Shortcut: J.\n"
+                        "Schwebender Abstimmknopf (grob/fein) wie am Funkgerät. Solange er sichtbar ist, stimmt Kreisen mit einem Finger irgendwo auf dem Touchpad fein ab (Uhrzeigersinn = höher). Außerdem: im Kreis ziehen oder Zwei-Finger-Wischen darüber. Taste: J.");
         }
 
         ImGui::LeftLabel("Max UI Framerate");
