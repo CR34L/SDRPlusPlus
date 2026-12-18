@@ -8902,6 +8902,9 @@ void ImGui::BeginTooltipEx(ImGuiTooltipFlags tooltip_flags, ImGuiWindowFlags ext
             }
     ImGuiWindowFlags flags = ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
     Begin(window_name, NULL, flags | extra_window_flags);
+    // SDR++ (CR34L): wrap tooltip text at ~35 characters' width instead of one endless line.
+    // Begin() resets DC.TextWrapPos for the window, so no matching pop is needed.
+    g.CurrentWindow->DC.TextWrapPos = g.FontSize * 35.0f;
 }
 
 void ImGui::EndTooltip()

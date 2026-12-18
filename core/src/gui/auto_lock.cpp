@@ -397,7 +397,9 @@ namespace autolock {
 
     void drawMenu(void* ctx) {
         if (gui::waterfall.vfos.empty()) {
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextDisabled("No VFOs. Add a decoder in the Module Manager.");
+            ImGui::PopTextWrapPos();
             return;
         }
         ImGui::TextWrapped("Tunes to every new transmission in the spectrum window and stays at least the minimum time; steady signals (carriers, beacons) are ignored. VFOs never share a signal.");
@@ -512,6 +514,8 @@ namespace autolock {
             ImGui::PopID();
         }
         ImGui::Spacing();
+        ImGui::PushTextWrapPos(0.0f);  // wrap at the menu edge instead of widening it
         ImGui::TextDisabled("%d peaks above the trigger in the band (before the width filter)", (int)candidates.size());
+        ImGui::PopTextWrapPos();
     }
 }
