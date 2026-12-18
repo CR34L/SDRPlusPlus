@@ -33,6 +33,9 @@ namespace bandplan {
         j.at("type").get_to(b.type);
         j.at("start").get_to(b.start);
         j.at("end").get_to(b.end);
+        b.modulation = j.contains("modulation") ? j["modulation"].get<std::string>() : "";
+        b.bandwidth = j.contains("bandwidth") ? j["bandwidth"].get<std::string>() : "";
+        b.notes = j.contains("notes") ? j["notes"].get<std::string>() : "";
     }
 
     void to_json(json& j, const BandPlan_t& b) {

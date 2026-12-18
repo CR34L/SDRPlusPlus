@@ -11,6 +11,10 @@ namespace bandplan {
         std::string type;
         double start;
         double end;
+        // CR34L, optional in the JSON: "modulation", "bandwidth", "notes"
+        std::string modulation;
+        std::string bandwidth;
+        std::string notes;
     };
 
     void to_json(json& j, const Band_t& b);

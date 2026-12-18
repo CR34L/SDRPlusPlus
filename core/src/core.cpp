@@ -124,6 +124,7 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["fastFFT"] = false;
     defConfig["fftHeight"] = 300;
     defConfig["fftRate"] = 20;
+    defConfig["maxFps"] = 0;
     defConfig["fftSize"] = 65536;
     defConfig["fftWindow"] = 2;
     defConfig["showHints"] = true;
@@ -237,6 +238,35 @@ int sdrpp_main(int argc, char* argv[]) {
     defConfig["moduleInstances"]["Satellite Predictor"] = "sat_predict";  // weather-sat pass predictor (this fork)
     defConfig["moduleInstances"]["APT Decoder"] = "apt_decoder";  // NOAA APT image decoder (this fork)
     defConfig["moduleInstances"]["Meteor Demodulator"] = "meteor_demodulator";  // Meteor LRPT demod -> .s file (this fork)
+    // CR34L: decoders, off by default; Signal Analysis switches them on to identify a signal
+    defConfig["moduleInstances"]["APRS Decoder"]["module"] = "aprs_decoder";
+    defConfig["moduleInstances"]["APRS Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["ISM Decoder"]["module"] = "ism_decoder";
+    defConfig["moduleInstances"]["ISM Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["PAGER Decoder"]["module"] = "pager_decoder";
+    defConfig["moduleInstances"]["PAGER Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["DMR Decoder"]["module"] = "digital_voice_decoder";
+    defConfig["moduleInstances"]["DMR Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["CW Decoder"]["module"] = "cw_decoder";
+    defConfig["moduleInstances"]["CW Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["Tone Decoder"]["module"] = "tone_decoder";
+    defConfig["moduleInstances"]["Tone Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["ACARS Decoder"]["module"] = "acars_decoder";
+    defConfig["moduleInstances"]["ACARS Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["VDL2 Decoder"]["module"] = "vdl2_decoder";
+    defConfig["moduleInstances"]["VDL2 Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["AIS Decoder"]["module"] = "ais_decoder";
+    defConfig["moduleInstances"]["AIS Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["ADS-B Decoder"]["module"] = "adsb_decoder";
+    defConfig["moduleInstances"]["ADS-B Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["M17 Decoder"]["module"] = "m17_decoder";
+    defConfig["moduleInstances"]["M17 Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["DAB Decoder"]["module"] = "dab_decoder";
+    defConfig["moduleInstances"]["DAB Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["SSTV Decoder"]["module"] = "kg_sstv_decoder";
+    defConfig["moduleInstances"]["SSTV Decoder"]["enabled"] = false;
+    defConfig["moduleInstances"]["HRPT Decoder"]["module"] = "weather_sat_decoder";
+    defConfig["moduleInstances"]["HRPT Decoder"]["enabled"] = false;
 
 
     // Themes
@@ -251,6 +281,7 @@ int sdrpp_main(int argc, char* argv[]) {
 
     defConfig["offsets"]["SpyVerter"] = 120000000.0;
     defConfig["offsets"]["Ham-It-Up"] = 125000000.0;
+    defConfig["offsets"]["Upconverter 100 MHz"] = 100000000.0;  // CR34L
     defConfig["offsets"]["MMDS S-band (1998MHz)"] = -1998000000.0;
     defConfig["offsets"]["DK5AV X-Band"] = -6800000000.0;
     defConfig["offsets"]["Ku LNB (9750MHz)"] = -9750000000.0;

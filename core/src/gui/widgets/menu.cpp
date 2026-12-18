@@ -134,6 +134,12 @@ static HeaderLook headerLookFor(const std::string& name) {
     if (t == "digital_voice_decoder" || t == "m17_decoder") { return { RED, menuicons::HANDHELD }; }
     if (t == "sat_predict" || t == "sat_imagery" || t == "meteor_demodulator" || t == "apt_decoder" || t == "weather_sat_decoder") { return { SKY, menuicons::SATELLITE }; }
     if (t == "signal_analysis") { return { ORANGE, menuicons::CHART }; }
+    if (t == "acars_decoder" || t == "vdl2_decoder" || t == "adsb_decoder") { return { SKY, menuicons::PLANE }; }
+    if (t == "ais_decoder") { return { BLUE, menuicons::SHIP }; }
+    if (t == "tone_decoder") { return { AMBER, menuicons::KEYPAD }; }
+    if (t == "cw_decoder") { return { AMBER, menuicons::KEYPAD }; }
+    if (t == "dab_decoder") { return { TEAL, menuicons::RADIO }; }
+    if (t == "kg_sstv_decoder") { return { PURPLE, menuicons::EYE }; }
     if (t == "rigctl_server" || t == "rigctl_client" || t == "discord_integration" || t == "iq_exporter") { return { PURPLE, menuicons::LINK }; }
     if (endsWith(t, "_source")) { return { GREEN, menuicons::ANTENNA }; }
     if (endsWith(t, "_sink")) { return { TEAL, menuicons::SPEAKER }; }
@@ -339,6 +345,28 @@ void menuicons::draw(int icon, ImDrawList* dl, ImVec2 c, float s, ImU32 col) {
         dl->AddLine(ImVec2(c.x - h * 0.25f, c.y - h * 0.5f), ImVec2(c.x - h * 0.25f, c.y - h), col, th * 1.3f);
         for (int k = 0; k < 3; k++) { dl->AddLine(ImVec2(c.x - h * 0.28f, c.y - h * 0.15f + k * h * 0.25f), ImVec2(c.x + h * 0.28f, c.y - h * 0.15f + k * h * 0.25f), col, th * 0.8f); }
         dl->AddLine(ImVec2(c.x - h * 0.62f, c.y - h * 0.1f), ImVec2(c.x - h * 0.62f, c.y + h * 0.3f), col, th);
+        break;
+    }
+    case menuicons::PLANE: {
+        // aircraft from above: fuselage, wings, tail
+        dl->AddLine(ImVec2(c.x, c.y - h * 0.95f), ImVec2(c.x, c.y + h * 0.9f), col, th * 1.4f);
+        dl->AddTriangleFilled(ImVec2(c.x, c.y - h * 0.25f), ImVec2(c.x - h * 0.95f, c.y + h * 0.2f), ImVec2(c.x + h * 0.95f, c.y + h * 0.2f), col);
+        dl->AddLine(ImVec2(c.x - h * 0.4f, c.y + h * 0.85f), ImVec2(c.x + h * 0.4f, c.y + h * 0.85f), col, th * 1.2f);
+        break;
+    }
+    case menuicons::SHIP: {
+        // hull, mast and flag, water line
+        dl->AddQuadFilled(ImVec2(c.x - h * 0.95f, c.y + h * 0.1f), ImVec2(c.x + h * 0.95f, c.y + h * 0.1f), ImVec2(c.x + h * 0.6f, c.y + h * 0.6f), ImVec2(c.x - h * 0.6f, c.y + h * 0.6f), col);
+        dl->AddLine(ImVec2(c.x, c.y + h * 0.1f), ImVec2(c.x, c.y - h * 0.9f), col, th);
+        dl->AddTriangleFilled(ImVec2(c.x, c.y - h * 0.9f), ImVec2(c.x + h * 0.6f, c.y - h * 0.5f), ImVec2(c.x, c.y - h * 0.2f), col);
+        dl->AddLine(ImVec2(c.x - h * 0.95f, c.y + h * 0.85f), ImVec2(c.x + h * 0.95f, c.y + h * 0.85f), col, th * 0.8f);
+        break;
+    }
+    case menuicons::KEYPAD: {
+        // 3x3 keys
+        for (int r = 0; r < 3; r++) {
+            for (int k = 0; k < 3; k++) { dl->AddCircleFilled(ImVec2(c.x + (k - 1) * h * 0.62f, c.y + (r - 1) * h * 0.62f), s * 0.09f, col); }
+        }
         break;
     }
     case menuicons::PUZZLE:

@@ -34,6 +34,7 @@ public:
     void stop();
     void tune(double freq);
     void setTuningOffset(double offset);
+    double getTuningOffset() { return tuneOffset; }
     void setTuningMode(TuningMode mode);
     void setPanadapterIF(double freq);
 

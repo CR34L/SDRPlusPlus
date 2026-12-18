@@ -1,4 +1,5 @@
 #include <gui/widgets/waterfall.h>
+#include <gui/widgets/band_info.h>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imutils.h>
@@ -668,6 +669,8 @@ namespace ImGui {
 
     void WaterFall::drawBandPlan() {
         int count = bandplan->bands.size();
+        int hoveredBand = -1;
+        float hoverA = 0, hoverB = 0;
         double horizScale = (double)dataWidth / viewBandwidth;
         double start, end, center, aPos, bPos, cPos, width;
         ImVec2 txtSz;
@@ -730,10 +733,74 @@ namespace ImGui {
                                               ImVec2(roundf(bPos), bpBottom - 1), color, style::uiScale);
                 }
             }
-            if (txtSz.x <= width) {
+            // CR34L: name plus the common modulation and bandwidth when there is room
+            const auto& bd = bandplan->bands[i];
+            const bandinfo::Info* bi = bandinfo::forBand(bd.start, bd.end, bd.name);
+            std::string extra = !bd.modulation.empty() ? bd.modulation + (bd.bandwidth.empty() ? "" : " \xc2\xb7 " + bd.bandwidth) : bandinfo::shortText(bi);
+            std::string full = extra.empty() ? bd.name : bd.name + "  \xc2\xb7  " + extra;
+            ImVec2 fullSz = ImGui::CalcTextSize(full.c_str());
+            if (fullSz.x + 8 <= width) {
+                window->DrawList->AddText(ImVec2(cPos - (fullSz.x / 2.0), bpBottom - (height / 2.0f) - (fullSz.y / 2.0f)),
+                                          IM_COL32(255, 255, 255, 255), full.c_str());
+            }
+            else if (txtSz.x <= width) {
                 window->DrawList->AddText(ImVec2(cPos - (txtSz.x / 2.0), bpBottom - (height / 2.0f) - (txtSz.y / 2.0f)),
                                           IM_COL32(255, 255, 255, 255), bandplan->bands[i].name.c_str());
             }
+            // hovered: remember the narrowest band under the mouse
+            const ImVec2 mp = ImGui::GetMousePos();
+            if (width >= 1.0 && mp.x >= aPos && mp.x <= bPos && mp.y >= bpBottom - height && mp.y <= bpBottom && ImGui::GetCurrentContext()->HoveredWindow == window) {
+                if (hoveredBand < 0 || (bPos - aPos) < (hoverB - hoverA)) { hoveredBand = i; hoverA = aPos; hoverB = bPos; }
+            }
+        }
+
+        // CR34L: tooltip with modulation, bandwidth, raster and the sub-band plan
+        if (hoveredBand >= 0) {
+            const auto& bd = bandplan->bands[hoveredBand];
+            const double mf = lowerFreq + (ImGui::GetMousePos().x - fftAreaMin.x) / horizScale;
+            const bandinfo::Info* bi = bandinfo::forBand(bd.start, bd.end, bd.name);
+            ImGui::BeginTooltip();
+            ImGui::TextColored(ImVec4(1, 1, 1, 1), "%s", bd.name.c_str());
+            ImGui::TextDisabled("%.4f - %.4f MHz  (%s)", bd.start / 1e6, bd.end / 1e6, bd.type.c_str());
+            ImGui::Separator();
+            const std::string mod = !bd.modulation.empty() ? bd.modulation : (bi ? bi->modulation : "");
+            const std::string bw = !bd.bandwidth.empty() ? bd.bandwidth : (bi ? bi->bandwidth : "");
+            if (!mod.empty()) { ImGui::Text("Modulation:  %s", mod.c_str()); }
+            if (!bw.empty()) { ImGui::Text("Bandwidth:   %s", bw.c_str()); }
+            if (bi && bi->step[0] && strcmp(bi->step, "-")) { ImGui::Text("Raster:      %s", bi->step); }
+            if (bi && bi->mode >= 0) { ImGui::Text("Listen with: %s, %.1f kHz", bandinfo::modeName(bi->mode), bi->bw / 1000.0f); }
+            const std::string notes = !bd.notes.empty() ? bd.notes : (bi ? bi->notes : "");
+            if (!notes.empty()) { ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30); ImGui::TextWrapped("%s", notes.c_str()); ImGui::PopTextWrapPos(); }
+            if (bi && bi->segCount > 0) {
+                ImGui::Separator();
+                ImGui::TextDisabled("Band plan (IARU R1) - mouse at %.4f MHz", mf / 1e6);
+                // Table, so a long "use" text wraps inside its own column instead of
+                // running under the frequencies (the tooltip has a fixed wrap width).
+                if (ImGui::BeginTable("##bandsegs", 3, ImGuiTableFlags_SizingFixedFit)) {
+                    ImGui::TableSetupColumn("range", ImGuiTableColumnFlags_WidthFixed);
+                    ImGui::TableSetupColumn("mode", ImGuiTableColumnFlags_WidthFixed);
+                    ImGui::TableSetupColumn("use", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 16.0f);
+                    for (int s = 0; s < bi->segCount; s++) {
+                        const bandinfo::Seg& sg = bi->segs[s];
+                        const bool here = mf >= sg.lo && mf < sg.hi;
+                        ImVec4 c = here ? ImVec4(0.45f, 0.85f, 1.0f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_Text);
+                        ImGui::PushStyleColor(ImGuiCol_Text, c);
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%s %9.4f-%-9.4f", here ? ">" : " ", sg.lo / 1e6, sg.hi / 1e6);
+                        ImGui::TableNextColumn();
+                        ImGui::TextUnformatted(bandinfo::modeName(sg.mode));
+                        ImGui::TableNextColumn();
+                        ImGui::PushTextWrapPos(0.0f);
+                        ImGui::TextUnformatted(sg.use);
+                        ImGui::PopTextWrapPos();
+                        ImGui::PopStyleColor();
+                    }
+                    ImGui::EndTable();
+                }
+            }
+            if (!bi && mod.empty()) { ImGui::TextDisabled("No modulation info for this band."); }
+            ImGui::EndTooltip();
         }
     }
 
