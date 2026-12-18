@@ -49,6 +49,8 @@ namespace identify {
         // returns the radio's name, empty = none
         virtual std::string analog(int mode, double freq, double width) = 0;
         virtual double now() = 0;  // seconds
+        // the user switched this decoder off for Signal Analysis: never used
+        virtual bool allowed(const std::string& inst) { (void)inst; return true; }
     };
 
     // ---------------------------------------------------------------- ranking
@@ -164,11 +166,14 @@ namespace identify {
         double settle = 2;
         int rounds = 0;
         std::vector<Attempt> attempts;
+        std::vector<size_t> live;        // attempts of the current parallel round (indexes)
+        std::vector<std::string> liveModes;
         std::string verdict;             // final answer
         std::string evidence;
         float confidence = 0;
         bool identified = false;
         std::string current;             // what it is doing right now
+        std::string winner;              // instance that identified it
     };
 
     class Engine {
@@ -298,7 +303,14 @@ namespace identify {
                 j.current = "done";
                 return;
             }
-            std::vector<Ranked> r = rank(be.decoders(), j.cls, j.freq);
+            std::vector<DecoderDesc> all;
+            for (auto& d : be.decoders()) {
+                if (!be.allowed(d.inst)) { continue; }
+                // wideband decoders (ADS-B, DAB ...) only inside their own band
+                if (d.bandwidth > 500e3 && !inBands(d.bands, j.freq) && d.bands.find('-') != std::string::npos) { continue; }
+                all.push_back(d);
+            }
+            std::vector<Ranked> r = rank(all, j.cls, j.freq);
             if (j.rounds > 1) {
                 // later rounds: decoders that had the signal on air and failed go last
                 std::stable_sort(r.begin(), r.end(), [&](const Ranked& a, const Ranked& b) { return triedOnAir(j, a.dec.inst) < triedOnAir(j, b.dec.inst); });
@@ -346,118 +358,141 @@ namespace identify {
             }
         }
 
+        // all candidates at once: every decoder's VFO is put on the signal at the same
+        // time and they listen in parallel (short signals are gone before a one by one
+        // search reaches the right decoder). The first one that synchronises wins.
+        // Multi-mode decoders use auto in the first round, then their modes in turn.
         void probe(Backend& be, Job& j, double now) {
-            if (j.ci >= j.cands.size()) {
-                // round over without success
-                restoreAll(be, nullptr);
-                bool missedAir = false;
-                for (auto& a : j.attempts) { missedAir |= a.done && !a.sawAir; }
-                if (now < j.tDeadline && (missedAir || j.rounds < 2)) {
-                    j.state = WAITING;
-                    j.current = missedAir ? "waiting for the signal to come back" : "waiting to try again";
-                    return;
-                }
-                finish(be, j, false);
-                return;
-            }
-            const DecoderDesc& d = j.cands[j.ci].dec;
             if (j.phase == 0) {
-                // set up this candidate (first mode: remember its state)
-                if (j.mi == 0) {
-                    j.modes.clear();
-                    j.modes.push_back("");  // auto first
-                    for (auto& m : splitList(d.modes)) { j.modes.push_back(m); }
+                for (auto& c : j.cands) {
+                    const DecoderDesc& d = c.dec;
                     if (!savedFor(d.inst)) {
-                        Saved s;
-                        s.inst = d.inst;
-                        s.vfo = d.vfo;
-                        s.wasEnabled = be.isEnabled(d.inst);
-                        s.hadVfo = be.vfoExists(d.vfo);
-                        s.offset = s.hadVfo ? be.getVfoOffset(d.vfo) : 0;
-                        saved.push_back(s);
+                        Saved sv;
+                        sv.inst = d.inst;
+                        sv.vfo = d.vfo;
+                        sv.wasEnabled = be.isEnabled(d.inst);
+                        sv.hadVfo = be.vfoExists(d.vfo);
+                        sv.offset = sv.hadVfo ? be.getVfoOffset(d.vfo) : 0;
+                        saved.push_back(sv);
                     }
                     if (!be.isEnabled(d.inst)) { be.setEnabled(d.inst, true); }
                 }
                 j.tStepStart = now;
                 j.phase = 1;
+                j.current = "starting " + std::to_string(j.cands.size()) + " decoders";
+                return;
             }
             if (j.phase == 1) {
-                // a freshly enabled decoder creates its VFO; give it a second
-                if (!be.vfoExists(d.vfo)) {
-                    if (now - j.tStepStart < 1.0) { return; }
+                // freshly enabled decoders create their VFOs; give them a second
+                bool allThere = true;
+                for (auto& c : j.cands) { allThere &= be.vfoExists(c.dec.vfo); }
+                if (!allThere && now - j.tStepStart < 1.0) { return; }
+                j.live.clear();
+                j.liveModes.clear();
+                double settle = 0.3;
+                for (auto& c : j.cands) {
+                    const DecoderDesc& d = c.dec;
                     Attempt a;
                     a.inst = d.inst;
                     a.system = d.system;
-                    a.done = true;
-                    a.line = d.inst + ": no VFO, skipped";
+                    if (!be.vfoExists(d.vfo)) {
+                        a.done = true;
+                        a.line = d.inst + ": no VFO, skipped";
+                        j.attempts.push_back(a);
+                        continue;
+                    }
+                    std::vector<std::string> modes = { "" };
+                    for (auto& m : splitList(d.modes)) { modes.push_back(m); }
+                    a.mode = modes[(j.rounds - 1) % modes.size()];
+                    be.tuneVfo(d.vfo, j.freq);
+                    be.setMode(d.inst, a.mode);
+                    be.reset(d.inst);
                     j.attempts.push_back(a);
-                    nextCandidate(be, j);
-                    return;
+                    j.live.push_back(j.attempts.size() - 1);
+                    settle = std::max(settle, std::clamp(d.settleMs, 300, 15000) / 1000.0);
                 }
-                be.tuneVfo(d.vfo, j.freq);
-                be.setMode(d.inst, j.modes[j.mi]);
-                be.reset(d.inst);
-                Attempt a;
-                a.inst = d.inst;
-                a.system = d.system;
-                a.mode = j.modes[j.mi];
-                j.attempts.push_back(a);
-                j.settle = std::clamp(d.settleMs, 300, 15000) / 1000.0;
+                j.settle = settle;
                 j.tStepStart = now;
                 j.phase = 2;
-                j.current = d.inst + (a.mode.empty() ? "" : " (" + a.mode + ")");
                 return;
             }
-            // listening
-            Attempt& a = j.attempts.back();
-            a.sawAir |= be.onAir(j.freq, j.width);
-            DecoderProbeStatus st{};
-            const bool got = be.status(d.inst, st);
-            if (got) { a.st = st; }
-            const bool ok = got && ((st.synced && st.confidence >= 0.6f) || st.framesOk >= 2);
-            if (!ok && now - j.tStepStart < j.settle) { return; }
-            a.done = true;
-            a.success = ok;
-            char b[256];
-            snprintf(b, sizeof(b), "%s%s: %s, %u ok / %u bad%s%s%s", d.inst.c_str(), a.mode.empty() ? "" : (" (" + a.mode + ")").c_str(),
-                     !got ? "no status" : st.synced ? "synced" : "no sync", got ? st.framesOk : 0, got ? st.framesBad : 0,
-                     st.detail[0] ? ", " : "", st.detail, a.sawAir ? "" : " [signal not on air]");
-            a.line = b;
-            if (ok) {
+            // listening, all at once
+            const bool air = be.onAir(j.freq, j.width);
+            const double t = now - j.tStepStart;
+            int open = 0;
+            Attempt* winner = nullptr;
+            const DecoderDesc* wdec = nullptr;
+            float best = -1;
+            for (size_t k : j.live) {
+                Attempt& a = j.attempts[k];
+                if (a.done) { continue; }
+                const DecoderDesc* d = nullptr;
+                for (auto& c : j.cands) { if (c.dec.inst == a.inst) { d = &c.dec; } }
+                if (!d) { a.done = true; continue; }
+                a.sawAir |= air;
+                DecoderProbeStatus st{};
+                const bool got = be.status(a.inst, st);
+                if (got) { a.st = st; }
+                const bool ok = got && ((st.synced && st.confidence >= 0.6f) || st.framesOk >= 2);
+                const bool timeUp = t >= std::clamp(d->settleMs, 300, 15000) / 1000.0;
+                if (ok || timeUp) {
+                    a.done = true;
+                    a.success = ok;
+                    char b[256];
+                    snprintf(b, sizeof(b), "%s%s: %s, %u ok / %u bad%s%s%s", a.inst.c_str(), a.mode.empty() ? "" : (" (" + a.mode + ")").c_str(),
+                             !got ? "no status" : st.synced ? "synced" : "no sync", got ? st.framesOk : 0, got ? st.framesBad : 0,
+                             st.detail[0] ? ", " : "", st.detail, a.sawAir ? "" : " [signal not on air]");
+                    a.line = b;
+                    const float sc = st.confidence + st.framesOk * 0.05f;
+                    if (ok && sc > best) {
+                        best = sc;
+                        winner = &a;
+                        wdec = d;
+                    }
+                    // a decoder that is finished goes back right away (frees its CPU)
+                    if (!ok) { restoreOne(be, a.inst); }
+                }
+                else { open++; }
+            }
+            j.current = std::to_string(open) + " decoders listening (" + std::to_string((int)t) + " / " + std::to_string((int)j.settle) + " s)";
+            if (winner) {
+                for (size_t k : j.live) {
+                    Attempt& a = j.attempts[k];
+                    if (!a.done) {
+                        a.done = true;
+                        a.line = a.inst + ": stopped, another decoder synchronised";
+                    }
+                }
+                const DecoderProbeStatus& st = winner->st;
                 j.identified = true;
-                std::string sys = d.system;
-                if (st.mode[0]) { sys = st.mode; }
-                j.verdict = sys;
+                j.verdict = st.mode[0] ? std::string(st.mode) : wdec->system;
                 const float cdec = st.framesOk >= 2 ? std::max(0.8f, st.confidence) : st.confidence;
                 const bool agree = j.haveCls && !j.cls.modulation.empty() && [&] {
-                    for (auto& m : splitList(d.modulations)) { if (family(m) == family(j.cls.modulation)) { return true; } }
+                    for (auto& m : splitList(wdec->modulations)) { if (family(m) == family(j.cls.modulation)) { return true; } }
                     return false;
                 }();
                 j.confidence = std::min(1.0f, cdec * (agree ? 1.0f : 0.9f) + (agree ? 0.05f : 0.0f));
-                j.evidence = "Decoder " + a.line + (j.haveCls && !j.cls.modulation.empty() ? " | classifier: " + j.cls.modulation + (j.cls.symbolRate > 0 ? " " + std::to_string((int)j.cls.symbolRate) + " Bd" : "") : "");
+                j.evidence = "Decoder " + winner->line + (j.haveCls && !j.cls.modulation.empty() ? " | classifier: " + j.cls.modulation + (j.cls.symbolRate > 0 ? " " + std::to_string((int)j.cls.symbolRate) + " Bd" : "") : "");
+                j.winner = wdec->inst;
                 finish(be, j, true);
                 return;
             }
-            // next mode of this decoder, else the next decoder
-            if (j.mi + 1 < j.modes.size()) {
-                j.mi++;
-                j.phase = 1;
-                j.tStepStart = now;
+            if (open > 0) { return; }
+            // round over without success
+            restoreAll(be, nullptr);
+            bool missedAir = false;
+            for (size_t k : j.live) { missedAir |= !j.attempts[k].sawAir; }
+            if (now < j.tDeadline && (missedAir || j.rounds < 2)) {
+                j.state = WAITING;
+                j.current = missedAir ? "waiting for the signal to come back" : "waiting to try again";
                 return;
             }
-            nextCandidate(be, j);
-        }
-
-        void nextCandidate(Backend& be, Job& j) {
-            restoreOne(be, j.cands[j.ci].dec.inst);
-            j.ci++;
-            j.mi = 0;
-            j.phase = 0;
+            finish(be, j, false);
         }
 
         void finish(Backend& be, Job& j, bool success) {
             if (success && keepDecoder) {
-                const std::string keep = j.cands[j.ci].dec.inst;
+                const std::string keep = j.winner;
                 restoreAll(be, &keep);
             }
             else { restoreAll(be, nullptr); }

@@ -64,6 +64,7 @@ namespace system_table {
             // ---- maritime, aviation ----
             { "AIS (ships)", "GMSK", 9600, 0, 0, 25 * k, { { 161.95 * M, 162.05 * M } }, false },
             { "VDL Mode 2 (aircraft data)", "8PSK", 10500, 0, 0, 25 * k, { { 118 * M, 137 * M } }, false },
+            { "ACARS (aircraft data, 2400 Bd MSK on AM)", "AM (analog)|OOK/ASK|2FSK|GMSK", 2400, 0, 0, 12 * k, { { 129 * M, 137 * M } }, true },
             { "ADS-B / Mode S (aircraft)", "OOK/ASK", 0, 0, 0, 0, { { 1089 * M, 1091 * M } }, true },
             { "NAVTEX / SITOR", "2FSK", 100, 0, 0, 1 * k, { { 0.49 * M, 0.52 * M }, { 4 * M, 30 * M } }, false },
             { "EPIRB / PLB 406 MHz", "BPSK", 400, 0, 0, 0, { { 406 * M, 406.1 * M } }, false },

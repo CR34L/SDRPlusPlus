@@ -31,6 +31,7 @@
 #include <gui/widgets/menu_icons.h>
 #include <decoder_probe.h>
 #include "identify.h"
+#include "offline_decoders.h"
 extern char** environ;
 
 // capture view: coloured buttons with a small vector icon, laid out left to right and
@@ -184,6 +185,8 @@ public:
         burst.rtl433 = findRtl433();
         burst.centerFreq = []() { return gui::waterfall.getCenterFrequency(); };
         burst.setIgnore(ignoreList);
+        burst.offline = offline_decoders::all();
+        burst.offlineAllowed = [this](const std::string& id) { return decoderAllowed("offline:" + id); };
         burst.start();
         wfHandler.ctx = this;
         wfHandler.handler = drawCaptures;
@@ -903,6 +906,12 @@ private:
                 else if (!sel.dig.modulation.empty()) { ImGui::TextDisabled("Modulation: %s", sel.dig.modulation.c_str()); }
                 else { ImGui::TextDisabled("Modulation: unknown (no pattern fits well enough)"); }
                 if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", sel.dig.details.c_str()); }
+                if (!sel.offlineBy.empty()) { ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.45f, 1), "Decoded by %s: %s", sel.offlineBy.c_str(), sel.offlineLabel.c_str()); }
+                if (!sel.offlineTried.empty() && ImGui::CollapsingHeader("Offline decoders (all at once)##sigana_cap_off")) {
+                    ImGui::PushTextWrapPos(0);
+                    ImGui::TextDisabled("%s", sel.offlineTried.c_str());
+                    ImGui::PopTextWrapPos();
+                }
                 if (ImGui::CollapsingHeader("Classifier details##sigana_cap_cls")) { drawClassDetails(sel.dig, ImGui::GetContentRegionAvail().x); }
             }
             if (!sel.pulses.empty()) {
@@ -1150,6 +1159,7 @@ private:
     static void onIdentifyPanelClosed(void* ctx) {}
 
     void drawIdentify() {
+        drawDecoderSwitches();
         if (ImGui::Checkbox("Keep the identifying decoder on the signal##sigana_id_keep", &idEngine.keepDecoder)) { saveConfig(); }
         if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Off: every decoder goes back to where it was, also the one that locked."); }
         float to = (float)idEngine.timeoutSec;
@@ -1212,8 +1222,8 @@ private:
             else {
                 const double now = ImGui::WaterFall::nowSec();
                 if (j.haveCls) { ImGui::TextDisabled("Classifier: %s", j.cls.modulation.empty() ? "unknown" : (j.cls.modulation + (j.cls.symbolRate > 0 ? " " + std::to_string((int)j.cls.symbolRate) + " Bd" : "")).c_str()); }
-                if (j.state == identify::PROBING && j.ci < j.cands.size()) {
-                    ImGui::Text("Trying %s (%d of %d)", j.current.c_str(), (int)j.ci + 1, (int)j.cands.size());
+                if (j.state == identify::PROBING) {
+                    ImGui::Text("%s", j.current.c_str());
                     const float frac = j.phase == 2 ? (float)std::clamp((now - j.tStepStart) / std::max(0.1, j.settle), 0.0, 1.0) : 0.0f;
                     char ov[48];
                     snprintf(ov, sizeof(ov), "%.1f / %.1f s", j.phase == 2 ? now - j.tStepStart : 0.0, j.settle);
@@ -1301,14 +1311,17 @@ private:
                 auto ir = idRes.find(c.id);
                 const bool decoded = !c.decoded.empty() || (ir != idRes.end() && ir->second.second);
                 const bool known = !c.dig.systems.empty() || (c.dig.digital && c.dig.confidence >= 0.5f);
-                const ImU32 line = decoded ? IM_COL32(80, 225, 100, 230) : known ? IM_COL32(90, 170, 255, 230) : IM_COL32(220, 220, 220, 220);
-                const ImU32 fill = decoded ? IM_COL32(80, 225, 100, 45) : known ? IM_COL32(90, 170, 255, 45) : IM_COL32(220, 220, 220, 35);
+                // interference / random pulses: only a faint frame, no label (they would
+                // cover the waterfall); the name stays in the tooltip and the list
+                const bool junk = !decoded && !known && c.offlineBy.empty() && (c.irregular || c.kind.rfind("Random pulses", 0) == 0 || c.kind.rfind("Too weak", 0) == 0);
+                const ImU32 line = decoded ? IM_COL32(80, 225, 100, 230) : known ? IM_COL32(90, 170, 255, 230) : junk ? IM_COL32(200, 200, 200, 70) : IM_COL32(220, 220, 220, 220);
+                const ImU32 fill = decoded ? IM_COL32(80, 225, 100, 45) : known ? IM_COL32(90, 170, 255, 45) : junk ? IM_COL32(200, 200, 200, 12) : IM_COL32(220, 220, 220, 35);
                 dl->AddRectFilled(ImVec2(x0, yTop), ImVec2(x1, yBot), fill);
                 const bool isSel = c.id == selCapture;
                 dl->AddRect(ImVec2(x0, yTop), ImVec2(x1, yBot), isSel ? IM_COL32(255, 255, 255, 255) : line, 0, 0, isSel ? 2.0f : 1.0f);
                 std::string lbl = labelOf(c, ir != idRes.end() && ir->second.second ? ir->second.first : "");
-                lastLabel[(long long)llround(c.freq / 2500.0)] = { lbl, c.tEnd };
-                {
+                if (!junk) { lastLabel[(long long)llround(c.freq / 2500.0)] = { lbl, c.tEnd }; }
+                if (!junk) {
                     const float ly = yTop - fsz - 1 >= a.min.y ? yTop - fsz - 1 : yTop + 1;
                     place(x0, ly, lbl, line);
                 }
@@ -1820,6 +1833,10 @@ private:
             if (c.contains("captureMerge")) { burst.settings.mergeHz = (float)c["captureMerge"]; }
             if (c.contains("captureWindow")) { showCaptures = c["captureWindow"]; }
             if (c.contains("identifyKeep")) { idEngine.keepDecoder = (bool)c["identifyKeep"]; }
+            if (c.contains("decodersOff") && c["decodersOff"].is_array()) {
+                std::lock_guard<std::mutex> lck(decOffMtx);
+                for (auto& k : c["decodersOff"]) { if (k.is_string()) { decOff.insert((std::string)k); } }
+            }
             if (c.contains("identifyTimeout")) { idEngine.timeoutSec = std::clamp<double>((double)c["identifyTimeout"], 10.0, 1800.0); }
             if (c.contains("captureDecoders") && c["captureDecoders"].is_object()) {
                 std::map<std::string, proto_decoder::Decoder> d;
@@ -1848,6 +1865,12 @@ private:
         config.conf[name]["captureMerge"] = (float)burst.settings.mergeHz;
         config.conf[name]["captureWindow"] = showCaptures;
         config.conf[name]["identifyKeep"] = idEngine.keepDecoder;
+        {
+            std::lock_guard<std::mutex> lck(decOffMtx);
+            json off = json::array();
+            for (auto& k : decOff) { off.push_back(k); }
+            config.conf[name]["decodersOff"] = off;
+        }
         config.conf[name]["identifyTimeout"] = idEngine.timeoutSec;
         config.conf[name]["captureIgnore"] = ignoreList;
         json jd = json::object();
@@ -1930,7 +1953,7 @@ private:
 
     // the same words as the "What" column: identify verdict, else the summary line
     static std::string labelOf(const burst_capture::Capture& c, const std::string& verdict) {
-        std::string l = !verdict.empty() ? verdict : !c.decoded.empty() ? c.decoded.substr(0, c.decoded.find('\n')) : c.summary;
+        std::string l = !verdict.empty() ? verdict : !c.offlineLabel.empty() ? c.offlineLabel : !c.decoded.empty() ? c.decoded.substr(0, c.decoded.find('\n')) : c.summary;
         if (l.empty()) { l = c.continuous ? "continuous signal" : "unknown"; }
         l = l.substr(0, l.find('\n'));
         if (l.size() > 32) { l = l.substr(0, 31) + "~"; }
@@ -2023,8 +2046,49 @@ private:
             return vfo;
         }
         double now() override { return ImGui::WaterFall::nowSec(); }
+        bool allowed(const std::string& n) override { return mod->decoderAllowed(n); }
     };
     ModBackend backend;
+
+    // decoders switched off by the user for Signal Analysis (live: instance name,
+    // offline: module type with "offline:" in front)
+    std::mutex decOffMtx;
+    std::set<std::string> decOff;
+    bool decoderAllowed(const std::string& key) {
+        std::lock_guard<std::mutex> lck(decOffMtx);
+        return decOff.find(key) == decOff.end();
+    }
+    void setDecoderAllowed(const std::string& key, bool on) {
+        {
+            std::lock_guard<std::mutex> lck(decOffMtx);
+            if (on) { decOff.erase(key); }
+            else { decOff.insert(key); }
+        }
+        saveConfig();
+    }
+
+    // every decoder that has signed up: live ones (probe interface) and offline ones
+    void drawDecoderSwitches() {
+        if (!ImGui::CollapsingHeader("Decoders##sigana_decs")) { return; }
+        SmGui::Hint("Every decoder that signed up. Switched off, Signal Analysis never uses it: not for Identify (live) and not on recordings (offline).\n"
+                    "Alle angemeldeten Decoder. Ausgeschaltet nutzt die Signalanalyse ihn nie: weder bei Identify (live) noch auf Aufnahmen (offline).");
+        ImGui::TextDisabled("Live (Identify, all at once)");
+        auto decs = backend.decoders();
+        if (decs.empty()) { ImGui::TextDisabled("  none loaded"); }
+        for (auto& d : decs) {
+            bool on = decoderAllowed(d.inst);
+            if (ImGui::Checkbox((d.inst + "##sigana_dec_" + d.inst).c_str(), &on)) { setDecoderAllowed(d.inst, on); }
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", d.system.c_str());
+        }
+        ImGui::TextDisabled("Offline (on every recording, in parallel)");
+        if (burst.offline.empty()) { ImGui::TextDisabled("  none built in"); }
+        for (auto& d : burst.offline) {
+            const std::string key = "offline:" + d.id;
+            bool on = decoderAllowed(key);
+            if (ImGui::Checkbox((d.system + "##sigana_off_" + d.id).c_str(), &on)) { setDecoderAllowed(key, on); }
+        }
+    }
     identify::Engine idEngine;
     int idDecCount = 0;
     int idStepFrame = -1;
